@@ -967,6 +967,24 @@ namespace 通用模拟器
         public void NotifyTickChanged() => OnPropertyChanged(nameof(Tick));
 
         Random random = new Random(Guid.NewGuid().GetHashCode());
+
+        // ===== SCG650 气密检漏仪（地址取自《气密检漏仪RS485通讯地址表》）=====
+        // 仅使用启动检测 M0(0)、运行状态 M1(1)、NG状态 M18(18)、OK状态 M19(19)，位地址按读写线圈处理
+        static readonly EnumScg650ResultMode[] scgResultModeValues = Enum.GetValues<EnumScg650ResultMode>();
+        [JsonIgnore] public EnumScg650ResultMode[] ScgResultModeValues => scgResultModeValues;
+
+        [ObservableProperty] int scgStartAddress = 0;       // 启动检测 M0
+        [ObservableProperty] int scgRunningAddress = 1;     // 运行状态 M1：ON=运行中
+        [ObservableProperty] int scgOkAddress = 19;         // OK 状态 M19
+        [ObservableProperty] int scgNgAddress = 18;         // NG 状态 M18
+        [ObservableProperty] int scgTickLimit = 10;         // 一次测试的 Tick 上限
+        [ObservableProperty] EnumScg650ResultMode scgResultMode = EnumScg650ResultMode.Random;
+        [ObservableProperty] double scgOkProbability = 50;  // 随机模式下 OK 概率（0~100）
+
+        [JsonIgnore] int scgTick;
+        [JsonIgnore] bool scgRunning;
+        [JsonIgnore] bool scgLastStart;
+
         /// <summary>伺服流量泵的一阶滤波状态（运行期，不持久化）</summary>
         [JsonIgnore] double currentSystemValue;
         /// <summary>水泵运算节拍：每 10ms 运算一次并把结果压入历史</summary>
@@ -986,6 +1004,17 @@ namespace 通用模拟器
         public string? Validate()
         {
             bool noWrite = PumpOutputTarget == EnumPumpOutputTarget.None;
+
+            if (RulerType == EnumRulerType.Scg650LeakDetector)
+            {
+                int[] addrs = { ScgStartAddress, ScgRunningAddress, ScgOkAddress, ScgNgAddress };
+                if (addrs.Any(a => a < 0 || a > 65535)) return $"SCG650「{Name}」位地址超出 0~65535";
+                if (addrs.Distinct().Count() != addrs.Length) return $"SCG650「{Name}」四个位地址不能重复";
+                if (ScgTickLimit < 1 || ScgTickLimit > 1000000) return $"SCG650「{Name}」Tick 上限 {ScgTickLimit} 超出 1~1000000";
+                if (double.IsNaN(ScgOkProbability) || ScgOkProbability < 0 || ScgOkProbability > 100)
+                    return $"SCG650「{Name}」OK 概率 {ScgOkProbability} 超出 0~100";
+                return null;
+            }
 
             if (RulerType == EnumRulerType.ValueCopy)
             {
@@ -1067,7 +1096,70 @@ namespace 通用模拟器
                 WriteValueCopyData(slave);
                 return;
             }
+            if (RulerType == EnumRulerType.Scg650LeakDetector)
+            {
+                WriteScg650Data(slave);
+                return;
+            }
             WriteRamdonData(slave, stationNo);
+        }
+
+        /// <summary>
+        /// SCG650 气密检漏仪：检测本站「启动检测 M0」上升沿开始一次测试；
+        /// 置「运行状态 M1」ON → 每执行周期 Tick+1 → 到达上限时按结果模式写 OK(M19)/NG(M18) → 置 M1 OFF。
+        /// 仅操作这四个位地址，其它地址不读写。
+        /// </summary>
+        void WriteScg650Data(IModbusSlave slave)
+        {
+            if (slave is null) return;
+
+            static bool ReadBit(IModbusSlave s, int addr)
+            {
+                if (addr < 0 || addr > 65535) return false;
+                var bits = s.DataStore.CoilDiscretes.ReadPoints((ushort)addr, 1);
+                return bits is { Length: > 0 } && bits[0];
+            }
+            static void WriteBit(IModbusSlave s, int addr, bool value)
+            {
+                if (addr >= 0 && addr <= 65535) s.WriteBoolRW(addr, value);
+            }
+
+            bool start = ReadBit(slave, ScgStartAddress);
+            bool rising = start && !scgLastStart;
+            scgLastStart = start;
+
+            if (rising)
+            {
+                // 新一轮测试：清零结果与计数，置运行状态 ON
+                scgTick = 0;
+                scgRunning = true;
+                WriteBit(slave, ScgOkAddress, false);
+                WriteBit(slave, ScgNgAddress, false);
+                WriteBit(slave, ScgRunningAddress, true);
+                return;
+            }
+
+            if (!scgRunning) return;
+
+            scgTick++;
+            if (scgTick < Math.Max(1, ScgTickLimit))
+            {
+                // 运行中保持 M1=ON（外部可能改写，逐周期重申）
+                WriteBit(slave, ScgRunningAddress, true);
+                return;
+            }
+
+            // 到达上限：产生结果并结束本次测试
+            bool ok = ScgResultMode switch
+            {
+                EnumScg650ResultMode.ForceOK => true,
+                EnumScg650ResultMode.ForceNG => false,
+                _ => random.NextDouble() * 100.0 < ScgOkProbability
+            };
+            WriteBit(slave, ScgOkAddress, ok);
+            WriteBit(slave, ScgNgAddress, !ok);
+            WriteBit(slave, ScgRunningAddress, false);
+            scgRunning = false;
         }
 
         /// <summary>
@@ -1445,6 +1537,9 @@ namespace 通用模拟器
             pumpHistory.Clear();
             pumpLastTickMs = 0;
             pumpAccumMs = 0;
+            scgTick = 0;
+            scgRunning = false;
+            scgLastStart = false;
         }
 
         /// <summary>按规则向从站写入随机数据（Tick 由调用方递增）；可写本站或其它网络从站</summary>

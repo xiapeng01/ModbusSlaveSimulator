@@ -720,6 +720,59 @@
                                                                                                             </StackPanel>
                                                                                                         </GroupBox>
 
+                                                                                                        <!-- SCG650 气密检漏仪参数框：仅使用 M0/M1/M18/M19 位地址 -->
+                                                                                                        <Expander Style="{StaticResource ModernExpander}" Header="SCG650 气密检漏仪参数" IsExpanded="False"
+                                                                                                                  Visibility="{Binding RulerType, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=Scg650LeakDetector}">
+                                                                                                            <StackPanel>
+                                                                                                                <Grid IsEnabled="{Binding CanEdit}">
+                                                                                                                    <Grid.ColumnDefinitions>
+                                                                                                                        <ColumnDefinition Width="80"/>
+                                                                                                                        <ColumnDefinition Width="*"/>
+                                                                                                                    </Grid.ColumnDefinitions>
+                                                                                                                    <Grid.RowDefinitions>
+                                                                                                                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                                                                                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                                                                                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                                                                                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                                                                                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                                                                                        <RowDefinition Height="Auto"/>
+                                                                                                                    </Grid.RowDefinitions>
+
+                                                                                                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="启动检测" Style="{StaticResource FormLabel}" ToolTip="M0，主站置 ON 的上升沿启动一次测试"/>
+                                                                                                                    <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding ScgStartAddress, UpdateSourceTrigger=LostFocus}" ToolTip="启动检测位地址，默认 M0=0（十进制）"/>
+
+                                                                                                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="运行状态" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ScgRunningAddress, UpdateSourceTrigger=LostFocus}" Margin="0,10,0,0" ToolTip="运行状态位地址，默认 M1=1；测试开始置 ON，结束置 OFF"/>
+
+                                                                                                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="OK 状态" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ScgOkAddress, UpdateSourceTrigger=LostFocus}" Margin="0,10,0,0" ToolTip="OK 状态位地址，默认 M19=19"/>
+
+                                                                                                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="NG 状态" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                    <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ScgNgAddress, UpdateSourceTrigger=LostFocus}" Margin="0,10,0,0" ToolTip="NG 状态位地址，默认 M18=18"/>
+
+                                                                                                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="Tick 上限" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                    <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding ScgTickLimit, UpdateSourceTrigger=LostFocus}" Margin="0,10,0,0" ToolTip="一次测试从启动到出结果的周期数（1~1000000）"/>
+
+                                                                                                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="结果模式" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                    <ComboBox Grid.Row="5" Grid.Column="1" Margin="0,10,0,0" SelectedValue="{Binding ScgResultMode}" ItemsSource="{Binding ScgResultModeValues}">
+                                                                                                                        <ComboBox.ItemTemplate>
+                                                                                                                            <DataTemplate>
+                                                                                                                                <TextBlock Text="{Binding Converter={local:EnumDescriptionConverter}}"/>
+                                                                                                                            </DataTemplate>
+                                                                                                                        </ComboBox.ItemTemplate>
+                                                                                                                    </ComboBox>
+
+                                                                                                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="OK 概率(%)" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
+                                                                                                                               Visibility="{Binding ScgResultMode, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=Random}"/>
+                                                                                                                    <TextBox Grid.Row="6" Grid.Column="1" Margin="0,10,0,0" Text="{Binding ScgOkProbability, UpdateSourceTrigger=LostFocus}"
+                                                                                                                             ToolTip="随机模式下 OK 的比例，0~100；例如 80 表示约 80% 判为 OK"
+                                                                                                                             Visibility="{Binding ScgResultMode, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=Random}"/>
+                                                                                                                </Grid>
+                                                                                                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" HorizontalAlignment="Left" TextAlignment="Left" Margin="0,10,0,0"
+                                                                                                                           Text="启动检测 M0(0) 由 ON 变 OFF 后再变 ON（上升沿）时开始一次测试：运行状态 M1(1) 置 ON，每周期 Tick+1；到达上限后按结果模式写 OK(M19=19) 或 NG(M18=18)，再把 M1 置 OFF。只使用上述四个位地址。"/>
+                                                                                                            </StackPanel>
+                                                                                                        </Expander>
+
                                                                                                         <!-- 输入来源与读取框（伺服流量泵） -->
                                                                                                         <Expander Style="{StaticResource ModernExpander}" Header="输入来源与读取" IsExpanded="False"
                                                                                                                   Visibility="{Binding RulerType, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=ServoFlowPump}">
@@ -799,7 +852,7 @@
                                                                                                                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                                                                                                                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                                                                                                                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                                                                                                                            <RowDefinition Height="Auto"/>
+                                                                                                                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                                                                                                                         </Grid.RowDefinitions>
                                                                                                                         <TextBlock Grid.Row="0" Grid.Column="0" Text="源位置" Style="{StaticResource FormLabel}"/>
                                                                                                                         <ComboBox Grid.Row="0" Grid.Column="1" SelectedValue="{Binding PumpInputSource}" ItemsSource="{Binding PumpInputSourceValues}"
@@ -834,16 +887,19 @@
                                                                                                                                   IsEnabled="{Binding CanEditInputStation}"
                                                                                                                                   Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}"
                                                                                                                                   ToolTip="按站点公开 GUID 选择来源从站"/>
-                                                                                                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="源区/类型" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
+                                                                                                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="源区" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
                                                                                                                                    Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}"/>
-                                                                                                                        <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Margin="0,10,0,0"
-                                                                                                                                    Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}">
-                                                                                                                            <ComboBox SelectedValue="{Binding InputRegisterType}" ItemsSource="{Binding RegisterTypeValues}" Width="110" ToolTip="源区：只读/读写"/>
-                                                                                                                            <ComboBox SelectedValue="{Binding InputDataType}" ItemsSource="{Binding DataTypeValues}" Width="110" Margin="8,0,0,0" ToolTip="源数据类型"/>
-                                                                                                                        </StackPanel>
-                                                                                                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="源地址" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
+                                                                                                                        <ComboBox Grid.Row="4" Grid.Column="1" Margin="0,10,0,0" SelectedValue="{Binding InputRegisterType}" ItemsSource="{Binding RegisterTypeValues}"
+                                                                                                                                  Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}"
+                                                                                                                                  ToolTip="源区：只读/读写"/>
+                                                                                                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="源类型" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
                                                                                                                                    Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}"/>
-                                                                                                                        <UniformGrid Rows="1" Grid.Row="5" Grid.Column="1" Margin="0,10,0,0"
+                                                                                                                        <ComboBox Grid.Row="5" Grid.Column="1" Margin="0,10,0,0" SelectedValue="{Binding InputDataType}" ItemsSource="{Binding DataTypeValues}"
+                                                                                                                                  Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}"
+                                                                                                                                  ToolTip="源数据类型"/>
+                                                                                                                        <TextBlock Grid.Row="6" Grid.Column="0" Text="源地址" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
+                                                                                                                                   Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}"/>
+                                                                                                                        <UniformGrid Rows="1" Grid.Row="6" Grid.Column="1" Margin="0,10,0,0"
                                                                                                                                      Visibility="{Binding PumpInputSource, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!FixedValue}">
                                                                                                                             <DockPanel>
                                                                                                                                 <TextBlock Text="(D)" VerticalAlignment="Center"/>
@@ -854,11 +910,11 @@
                                                                                                                                 <TextBox Text="{Binding InputAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}"/>
                                                                                                                             </DockPanel>
                                                                                                                         </UniformGrid>
-                                                                                                                        <TextBlock Grid.Row="6" Grid.Column="0" Text="源数量" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
-                                                                                                                        <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding SourceLength, UpdateSourceTrigger=PropertyChanged}" Margin="0,10,0,0"
+                                                                                                                        <TextBlock Grid.Row="7" Grid.Column="0" Text="源数量" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                        <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding SourceLength, UpdateSourceTrigger=PropertyChanged}" Margin="0,10,0,0"
                                                                                                                                  ToolTip="源地址数量：1=点对点/一对多；>1=多对多（目标数量不生效）"/>
-                                                                                                                        <TextBlock Grid.Row="7" Grid.Column="0" Text="源缩放" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
-                                                                                                                        <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding CopySourceScale, UpdateSourceTrigger=LostFocus}" Margin="0,10,0,0"
+                                                                                                                        <TextBlock Grid.Row="8" Grid.Column="0" Text="源缩放" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
+                                                                                                                        <TextBox Grid.Row="8" Grid.Column="1" Text="{Binding CopySourceScale, UpdateSourceTrigger=LostFocus}" Margin="0,10,0,0"
                                                                                                                                  ToolTip="源值 = 原始值 × 源缩放 + 源偏置；字节序跟随来源从站"/>
                                                                                                                     </Grid>
                                                                                                                     <Grid Margin="0,10,0,0">
@@ -953,7 +1009,7 @@
 
                                                                                                         <!-- 输出参数与目标框（值拷贝使用独立的值拷贝参数框） -->
                                                                                                         <Expander Style="{StaticResource ModernExpander}" Header="输出参数与目标" IsExpanded="False"
-                                                                                                                  Visibility="{Binding RulerType, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter=!ValueCopy}">
+                                                                                                                  Visibility="{Binding RulerType, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter='Random,ServoFlowPump'}">
                                                                                                             <StackPanel>
                                                                                                                 <Grid>
                                                                                                                     <Grid.ColumnDefinitions>

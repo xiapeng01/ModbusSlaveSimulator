@@ -16,7 +16,16 @@ namespace 通用模拟器
     {
         [Description("生成随机数")] Random = 0,
         [Description("伺服流量泵")] ServoFlowPump = 1,
-        [Description("值拷贝")] ValueCopy = 2
+        [Description("值拷贝")] ValueCopy = 2,
+        [Description("SCG650气密检漏仪")] Scg650LeakDetector = 3
+    }
+
+    /// <summary>SCG650 气密检漏仪测试结果产生方式</summary>
+    public enum EnumScg650ResultMode
+    {
+        [Description("随机")] Random = 0,
+        [Description("指定OK")] ForceOK = 1,
+        [Description("指定NG")] ForceNG = 2
     }
 
     /// <summary>伺服流量泵规则的输出目标</summary>

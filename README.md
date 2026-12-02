@@ -65,6 +65,8 @@ makensis /DAPP_VERSION=1.0.0.0 /DPUBLISH_DIR="$PWD\publish" /DOUTFILE="$PWD\Setu
 
 ### 2026-11-23
 
+- 值拷贝「源区/类型」由同一行两个下拉框改为「源区」「源类型」两行分别显示，标签与控件对齐更清晰。
+- 新增规则「SCG650气密检漏仪」：按《气密检漏仪RS485通讯地址表》的 Modbus 位地址模拟检漏仪动作，仅使用启动检测 M0(0)、运行状态 M1(1)、NG状态 M18(18)、OK状态 M19(19) 四个地址。主站把 M0 由 OFF 置 ON（上升沿）触发一次测试：M1 置 ON → 每执行周期 Tick+1 → 到达「Tick 上限」后按「结果模式」（随机/指定OK/指定NG）写 M19 或 M18，并把 M1 置 OFF；随机模式可用「OK 概率」(0~100%) 控制 OK 占比。地址可配置但默认即表格地址，启动前校验四个地址不重复、范围合法、上限与概率合法；停止时复位运行态。规则详情区新增「SCG650 气密检漏仪参数」分组，运行期只读。
 - 修复停止网络时误报“监听异常终止”：停止释放网络时，TCP 的 `AcceptTcpClientAsync` 被取消、串口 `ModbusSerialTransport.DiscardInBuffer()` 访问已释放 transport 会抛异常，原逻辑不区分“运行期意外终止”与“停止收尾”，一律上报红色错误。`OnListenerError` 现用 `released` 标记识别停止/释放流程，此类异常只记普通日志、不上报也不触发重建；运行期真实异常逻辑不变。
 - 修复改动集合（增删网络/站点/规则）时偶发“集合已修改，枚举操作无法执行”与“索引超出范围”：AppLogger 投递给 UI 的日志批次改为不可变快照（原实现后台复用同一 List，UI 枚举时后台仍在 Clear/Add）；`FindStationByGuid`、`RefreshStationTargets`、`OnCanEditChanged`、`Dispose`、`ModelClipboard.Changed` 等后台/事件路径全部改用 `.ToArray()` 快照遍历并加 `RefreshStationTargets` 重入守卫；`Move*` 操作移除后重算并钳制索引、插入失败回滚；串口下拉刷新延迟到 Dispatcher 空闲执行；`AddStation`/`AddRuler` 补 `CanExecute=CanEdit` 防止运行期编辑与后台写入竞争。
 - 修复旧版 `.lsts` 配置导入抛异常：旧版导出文件含下拉选项字段（网络 `IntervalValues`/`ProtocolTypeValues`/`BaudRateValues` 等、站点 `IntervalValues`/`EndialValues`、规则 `RegisterTypeValues`/`DataTypeValues`），当前版本已把这些属性改为只读静态缓存，但未标记 `[JsonIgnore]`，Newtonsoft.Json 反序列化时会尝试向只读数组填充而抛异常；现已全部标记跳过序列化，并清理了旧的 `四通道流阻热阻测试V1.lsts`（原文件另存为 `.bak`）。导入改为「先对新配置补齐 ID 并校验，通过后再整体替换、旧对象最后释放」，导入与启动加载异常只记录日志（启动加载不再弹窗阻断），不会破坏当前正在使用的配置。
