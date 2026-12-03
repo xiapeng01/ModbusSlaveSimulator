@@ -172,4 +172,37 @@ namespace 通用模拟器
         public static BindingList<NetworkTargetOption> Networks { get; } = new();
         public static BindingList<StationTargetOption> Stations { get; } = new();
     }
+
+    /// <summary>
+    /// 列表多选辅助：右键菜单把 ListView 作为命令参数传入，
+    /// 这里统一解析出所有选中项快照；按钮场景仍可传单个对象。
+    /// </summary>
+    internal static class ListSelection
+    {
+        /// <summary>解析命令参数：ListView 取全部选中项（快照），其它情况按单项处理。</summary>
+        public static List<T> Of<T>(object? parameter) where T : class
+        {
+            if (parameter is System.Windows.Controls.ListView lv)
+            {
+                var list = new List<T>();
+                if (lv.SelectedItems is not null)
+                {
+                    foreach (var item in lv.SelectedItems)
+                        if (item is T typed) list.Add(typed);
+                }
+                if (list.Count == 0 && lv.SelectedItem is T single) list.Add(single);
+                return list;
+            }
+            if (parameter is T one) return new List<T> { one };
+            return new List<T>();
+        }
+
+        /// <summary>粘贴锚点：多选时以当前项为准，否则取参数本身。</summary>
+        public static T? Anchor<T>(object? parameter) where T : class
+        {
+            if (parameter is System.Windows.Controls.ListView lv)
+                return lv.SelectedItem as T ?? lv.SelectedItems.OfType<T>().LastOrDefault();
+            return parameter as T;
+        }
+    }
 }

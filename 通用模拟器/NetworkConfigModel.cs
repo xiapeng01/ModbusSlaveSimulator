@@ -180,68 +180,88 @@ namespace 通用模拟器
 
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
-        void RemoveStation(StationInformationModel? station)
+        void RemoveStation(object? parameter)
         {
-            if (station is null) return;
-            if (StationList.Contains(station)) StationList.Remove(station);
+            var stations = ListSelection.Of<StationInformationModel>(parameter);
+            if (stations.Count == 0) return;
+            foreach (var station in stations)
+                if (StationList.Contains(station)) StationList.Remove(station);
+            if (SelectedStation is null || !StationList.Contains(SelectedStation))
+                SelectedStation = StationList.FirstOrDefault();
         }
 
-        /// <summary>复制并粘贴站点：深拷贝选中站点（含规则）并插入其后，重新分配未占用站号，仅停止状态可用</summary>
+        /// <summary>复制并粘贴站点（支持多选）：深拷贝选中站点（含规则）并依次插入其后，逐个分配未占用站号，仅停止状态可用</summary>
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
-        void DuplicateStation(StationInformationModel? station)
+        void DuplicateStation(object? parameter)
         {
-            if (station is null) return;
-            var copy = ModelCloner.Clone(station);
-            copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+            var stations = ListSelection.Of<StationInformationModel>(parameter)
+                .OrderBy(s => StationList.IndexOf(s)).ToList();
+            if (stations.Count == 0) return;
 
-            int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
-            if (no == 0)
-            {
-                MessageBox.Show("站号 1~247 已全部占用，无法复制并粘贴站点。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            copy.StationNo = no;
-
-            int index = StationList.IndexOf(station);
+            int index = StationList.IndexOf(stations[^1]);
             if (index < 0) index = StationList.Count - 1;
-            StationList.Insert(index + 1, copy);
-            SelectedStation = copy;
+            StationInformationModel? last = null;
+            int duplicated = 0;
+            foreach (var station in stations)
+            {
+                int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
+                if (no == 0)
+                {
+                    MessageBox.Show($"站号 1~247 已全部占用，剩余 {stations.Count - duplicated} 个站点未复制。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    break;
+                }
+                var copy = ModelCloner.Clone(station);
+                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                copy.StationNo = no;
+                index = Math.Clamp(index + 1, 0, StationList.Count);
+                StationList.Insert(index, copy);
+                last = copy;
+                duplicated++;
+            }
+            if (last is not null) SelectedStation = last;
         }
 
-        /// <summary>复制站点到内存剪贴板：不修改原对象与列表，仅停止状态可用</summary>
+        /// <summary>复制站点到内存剪贴板（支持多选）：不修改原对象与列表，仅停止状态可用</summary>
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
-        void CopyStation(StationInformationModel? station)
+        void CopyStation(object? parameter)
         {
-            if (station is null) return;
-            ModelClipboard.Copy(station);
+            var stations = ListSelection.Of<StationInformationModel>(parameter);
+            if (stations.Count == 0) return;
+            ModelClipboard.CopyMany(stations);
         }
 
         bool CanPasteStation => CanEdit && ModelClipboard.CanPaste<StationInformationModel>();
 
-        /// <summary>粘贴站点：从快照克隆并分配未占用站号，插入选中项之后</summary>
+        /// <summary>粘贴站点（支持一次粘贴多个）：逐个分配未占用站号，按锚点顺序插入</summary>
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanPasteStation))]
-        void PasteStation(StationInformationModel? target)
+        void PasteStation(object? parameter)
         {
-            var copy = ModelClipboard.CreatePasteCopy<StationInformationModel>();
-            if (copy is null) return;
-
-            int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
-            if (no == 0)
-            {
-                AppLogger.Warning("站号 1~247 已全部占用，无法粘贴站点。", nameof(PasteStation));
-                MessageBox.Show("站号 1~247 已全部占用，无法粘贴站点。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            copy.StationNo = no;
-            copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+            var copies = ModelClipboard.CreatePasteCopies<StationInformationModel>();
+            if (copies.Count == 0) return;
+            var target = ListSelection.Anchor<StationInformationModel>(parameter);
 
             int index = target is not null ? StationList.IndexOf(target) : -1;
             if (index < 0) index = StationList.Count - 1;
-            StationList.Insert(index + 1, copy);
-            SelectedStation = copy;
+            int pasted = 0;
+            foreach (var copy in copies)
+            {
+                int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
+                if (no == 0)
+                {
+                    AppLogger.Warning($"站号 1~247 已全部占用，剩余 {copies.Count - pasted} 个站点未粘贴。", nameof(PasteStation));
+                    MessageBox.Show($"站号 1~247 已全部占用，剩余 {copies.Count - pasted} 个站点未粘贴。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    break;
+                }
+                copy.StationNo = no;
+                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                index = Math.Clamp(index + 1, 0, StationList.Count);
+                StationList.Insert(index, copy);
+                pasted++;
+            }
+            if (pasted > 0) SelectedStation = copies[pasted - 1];
         }
 
         /// <summary>供外部在剪贴板变化时刷新本站点的粘贴命令状态</summary>
@@ -622,12 +642,16 @@ namespace 通用模拟器
 
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
-        void RemoverRuler(RulerModel? ruler)
+        void RemoverRuler(object? parameter)
         {
             try
             {
-                if (ruler is null) return;
-                if (RulerList.Contains(ruler)) RulerList.Remove(ruler);
+                var rulers = ListSelection.Of<RulerModel>(parameter);
+                if (rulers.Count == 0) return;
+                foreach (var ruler in rulers)
+                    if (RulerList.Contains(ruler)) RulerList.Remove(ruler);
+                if (SelectedRuler is null || !RulerList.Contains(SelectedRuler))
+                    SelectedRuler = RulerList.FirstOrDefault();
             }
             catch (Exception ex)
             {
@@ -635,46 +659,61 @@ namespace 通用模拟器
             }
         }
 
-        /// <summary>复制并粘贴规则：深拷贝选中规则并插入其后（不携带运行期 Tick/Random），仅停止状态可用</summary>
+        /// <summary>复制并粘贴规则（支持多选）：深拷贝选中规则并依次插入其后（不携带运行期 Tick/Random），仅停止状态可用</summary>
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
-        void DuplicateRuler(RulerModel? ruler)
+        void DuplicateRuler(object? parameter)
         {
-            if (ruler is null) return;
-            var copy = ModelCloner.Clone(ruler);
-            copy.CanEdit = CanEdit;
-            copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+            var rulers = ListSelection.Of<RulerModel>(parameter)
+                .OrderBy(r => RulerList.IndexOf(r)).ToList();
+            if (rulers.Count == 0) return;
 
-            int index = RulerList.IndexOf(ruler);
+            int index = RulerList.IndexOf(rulers[^1]);
             if (index < 0) index = RulerList.Count - 1;
-            RulerList.Insert(index + 1, copy);
-            SelectedRuler = copy;
+            RulerModel? last = null;
+            foreach (var ruler in rulers)
+            {
+                var copy = ModelCloner.Clone(ruler);
+                copy.CanEdit = CanEdit;
+                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                index = Math.Clamp(index + 1, 0, RulerList.Count);
+                RulerList.Insert(index, copy);
+                last = copy;
+            }
+            if (last is not null) SelectedRuler = last;
         }
 
-        /// <summary>复制规则到内存剪贴板：不修改原对象与列表，仅停止状态可用</summary>
+        /// <summary>复制规则到内存剪贴板（支持多选）：不修改原对象与列表，仅停止状态可用</summary>
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
-        void CopyRuler(RulerModel? ruler)
+        void CopyRuler(object? parameter)
         {
-            if (ruler is null) return;
-            ModelClipboard.Copy(ruler);
+            var rulers = ListSelection.Of<RulerModel>(parameter);
+            if (rulers.Count == 0) return;
+            ModelClipboard.CopyMany(rulers);
         }
 
         bool CanPasteRuler => CanEdit && ModelClipboard.CanPaste<RulerModel>();
 
-        /// <summary>粘贴规则：从快照克隆并插入选中项之后</summary>
+        /// <summary>粘贴规则（支持一次粘贴多个）：从快照克隆，按锚点顺序插入</summary>
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanPasteRuler))]
-        void PasteRuler(RulerModel? target)
+        void PasteRuler(object? parameter)
         {
-            var copy = ModelClipboard.CreatePasteCopy<RulerModel>();
-            if (copy is null) return;
-            copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+            var copies = ModelClipboard.CreatePasteCopies<RulerModel>();
+            if (copies.Count == 0) return;
+            var target = ListSelection.Anchor<RulerModel>(parameter);
 
             int index = target is not null ? RulerList.IndexOf(target) : -1;
             if (index < 0) index = RulerList.Count - 1;
-            RulerList.Insert(index + 1, copy);
-            SelectedRuler = copy;
+            foreach (var copy in copies)
+            {
+                copy.CanEdit = CanEdit;
+                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                index = Math.Clamp(index + 1, 0, RulerList.Count);
+                RulerList.Insert(index, copy);
+            }
+            SelectedRuler = copies[^1];
         }
 
         /// <summary>供外部在剪贴板变化时刷新本站点的规则粘贴命令状态</summary>

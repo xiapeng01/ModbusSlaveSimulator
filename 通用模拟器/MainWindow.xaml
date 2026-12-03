@@ -140,12 +140,12 @@
                                             Command="{Binding AddNetworkCommand}"/>
                                     <Button Style="{StaticResource IconButtonDanger}" Content="−" ToolTip="删除网络" Margin="4,0,0,0"
                                             Command="{Binding RemoveNetworkCommand}"
-                                            CommandParameter="{Binding ElementName=lvNetwork,Path=SelectedItem}"/>
+                                            CommandParameter="{Binding ElementName=lvNetwork}"/>
                                     <Border Width="1" Height="18" Background="{StaticResource BorderBrush}" Margin="8,0"/>
                                     <Button Content="复制并粘贴" MinHeight="24" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"
                                             ToolTip="复制选中网络并在其后插入副本（含站点与规则，仅停止状态可用）"
                                             Command="{Binding DuplicateNetworkCommand}"
-                                            CommandParameter="{Binding ElementName=lvNetwork,Path=SelectedItem}"/>
+                                            CommandParameter="{Binding ElementName=lvNetwork}"/>
                                     <Button Style="{StaticResource IconButton}" Content="↑" ToolTip="上移选中网络（仅停止状态可用）" Margin="4,0,0,0"
                                             Command="{Binding MoveNetworkUpCommand}"/>
                                     <Button Style="{StaticResource IconButton}" Content="↓" ToolTip="下移选中网络（仅停止状态可用）" Margin="4,0,0,0"
@@ -155,17 +155,18 @@
                         </Border>
 
                         <Grid Grid.Row="1">
-                            <ListView x:Name="lvNetwork" ItemsSource="{Binding NetworkList}" Margin="8"
-                                      SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" SelectedIndex="0">
+                            <ListView x:Name="lvNetwork" ItemsSource="{Binding NetworkList}" Margin="8" SelectionMode="Extended"
+                                      SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" SelectedIndex="0"
+                                      PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown">
                                 <ListView.ContextMenu>
                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyNetworkCommand}"
-                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                         <MenuItem Header="粘贴" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding PasteNetworkCommand}"
-                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                         <Separator/>
                                         <MenuItem Header="删除" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding RemoveNetworkCommand}"
-                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                     </ContextMenu>
                                 </ListView.ContextMenu>
                                 <ListView.ItemTemplate>
@@ -386,13 +387,13 @@
                                                                 Command="{Binding AddStationCommand}" IsEnabled="{Binding CanEdit}"/>
                                                         <Button Style="{StaticResource IconButtonDanger}" Content="−" ToolTip="删除站点" Margin="4,0,0,0"
                                                                 Command="{Binding RemoveStationCommand}"
-                                                                CommandParameter="{Binding ElementName=lvStation,Path=SelectedValue}"
+                                                                CommandParameter="{Binding ElementName=lvStation}"
                                                                 IsEnabled="{Binding CanEdit}"/>
                                                         <Border Width="1" Height="18" Background="{StaticResource BorderBrush}" Margin="8,0"/>
                                                         <Button Content="复制并粘贴" MinHeight="24" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"
                                                                 ToolTip="复制选中站点并在其后插入副本（含规则，仅停止状态可用）" IsEnabled="{Binding CanEdit}"
                                                                 Command="{Binding DuplicateStationCommand}"
-                                                                CommandParameter="{Binding ElementName=lvStation,Path=SelectedItem}"/>
+                                                                CommandParameter="{Binding ElementName=lvStation}"/>
                                                         <Button Style="{StaticResource IconButton}" Content="↑" ToolTip="上移选中站点（仅停止状态可用）" Margin="4,0,0,0"
                                                                 IsEnabled="{Binding CanEdit}" Command="{Binding MoveStationUpCommand}"/>
                                                         <Button Style="{StaticResource IconButton}" Content="↓" ToolTip="下移选中站点（仅停止状态可用）" Margin="4,0,0,0"
@@ -411,16 +412,17 @@
                                                             BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                                                         <Grid>
                                                             <ListView x:Name="lvStation" ItemsSource="{Binding StationList}" MouseDoubleClick="lvStation_MouseDoubleClick"
+                                                                      SelectionMode="Extended" PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown"
                                                                       SelectedItem="{Binding SelectedStation, Mode=TwoWay}" SelectedIndex="0">
                                                                 <ListView.ContextMenu>
                                                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyStationCommand}"
-                                                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                                         <MenuItem Header="粘贴" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding PasteStationCommand}"
-                                                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                                         <Separator/>
                                                                         <MenuItem Header="删除" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding RemoveStationCommand}"
-                                                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                                     </ContextMenu>
                                                                 </ListView.ContextMenu>
                                                                 <ListView.ItemTemplate>
@@ -560,12 +562,12 @@
                                                                                                 Command="{Binding AddRulerCommand}" IsEnabled="{Binding CanEdit}"/>
                                                                                         <Button Style="{StaticResource IconButtonDanger}" Content="−" ToolTip="删除规则" Margin="4,0,0,0"
                                                                                                 Command="{Binding RemoverRulerCommand}" IsEnabled="{Binding CanEdit}"
-                                                                                                CommandParameter="{Binding ElementName=lvRuler, Path=SelectedItem}"/>
+                                                                                                CommandParameter="{Binding ElementName=lvRuler}"/>
                                                                                         <Border Width="1" Height="18" Background="{StaticResource BorderBrush}" Margin="8,0"/>
                                                                                         <Button Content="复制并粘贴" MinHeight="24" Padding="8,0" FontSize="11.5" FontWeight="SemiBold"
                                                                                                 ToolTip="复制选中规则并在其后插入副本（仅停止状态可用）" IsEnabled="{Binding CanEdit}"
                                                                                                 Command="{Binding DuplicateRulerCommand}"
-                                                                                                CommandParameter="{Binding ElementName=lvRuler, Path=SelectedItem}"/>
+                                                                                                CommandParameter="{Binding ElementName=lvRuler}"/>
                                                                                         <Button Style="{StaticResource IconButton}" Content="↑" ToolTip="上移选中规则（仅停止状态可用）" Margin="4,0,0,0"
                                                                                                 IsEnabled="{Binding CanEdit}" Command="{Binding MoveRulerUpCommand}"/>
                                                                                         <Button Style="{StaticResource IconButton}" Content="↓" ToolTip="下移选中规则（仅停止状态可用）" Margin="4,0,0,0"
@@ -584,16 +586,17 @@
                                                                                             BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                                                                                         <Grid>
                                                                                             <ListView x:Name="lvRuler" ItemsSource="{Binding RulerList}"
+                                                                                                      SelectionMode="Extended" PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown"
                                                                                                       SelectedItem="{Binding SelectedRuler, Mode=TwoWay}" SelectedIndex="0">
                                                                                                 <ListView.ContextMenu>
                                                                                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                                                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyRulerCommand}"
-                                                                                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                                                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                                                                         <MenuItem Header="粘贴" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding PasteRulerCommand}"
-                                                                                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                                                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                                                                         <Separator/>
                                                                                                         <MenuItem Header="删除" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding RemoverRulerCommand}"
-                                                                                                                  CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                                                                                  CommandParameter="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                                                                     </ContextMenu>
                                                                                                 </ListView.ContextMenu>
                                                                                                 <ListView.ItemTemplate>

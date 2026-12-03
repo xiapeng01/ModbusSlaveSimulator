@@ -123,52 +123,74 @@ namespace 通用模拟器
             return cleaned.Length == 0 ? DefaultConfigName : cleaned;
         }
 
-        /// <summary>删除网络：仅停止状态可用，避免运行中释放正在使用的端口/串口</summary>
+        /// <summary>删除网络（支持多选）：仅停止状态可用，避免运行中释放正在使用的端口/串口</summary>
         [RelayCommand(CanExecute = nameof(IsStopped))]
-        void RemoveNetwork(NetworkConfigModel? model)
+        void RemoveNetwork(object? parameter)
         {
-            if(model == null) return;
-            if(MessageBox.Show("确定要删除吗？", "提示", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-            if (NetworkList.Contains(model)) NetworkList.Remove(model);
-            model?.Dispose();
+            var models = ListSelection.Of<NetworkConfigModel>(parameter);
+            if (models.Count == 0) return;
+            var text = models.Count == 1 ? "确定要删除吗？" : $"确定要删除选中的 {models.Count} 个网络吗？";
+            if (MessageBox.Show(text, "提示", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            foreach (var model in models)
+            {
+                if (NetworkList.Contains(model)) NetworkList.Remove(model);
+                model.Dispose();
+            }
+            // 选中项可能已被删除，回退到第一个可用网络
+            if (SelectedNetwork is null || !NetworkList.Contains(SelectedNetwork))
+                SelectedNetwork = NetworkList.FirstOrDefault();
         }
 
-        /// <summary>复制并粘贴网络：深拷贝选中网络（含站点与规则）并插入其后，仅停止状态可用</summary>
+        /// <summary>复制并粘贴网络（支持多选）：深拷贝选中网络（含站点与规则）并依次插入其后，仅停止状态可用</summary>
         [RelayCommand(CanExecute = nameof(IsStopped))]
-        void DuplicateNetwork(NetworkConfigModel? model)
+        void DuplicateNetwork(object? parameter)
         {
-            if (model is null) return;
-            var copy = ModelCloner.Clone(model);
-            copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+            var models = ListSelection.Of<NetworkConfigModel>(parameter)
+                .OrderBy(m => NetworkList.IndexOf(m)).ToList();
+            if (models.Count == 0) return;
 
-            int index = NetworkList.IndexOf(model);
+            int index = NetworkList.IndexOf(models[^1]);
             if (index < 0) index = NetworkList.Count - 1;
-            NetworkList.Insert(index + 1, copy);
-            SelectedNetwork = copy;
+            NetworkConfigModel? last = null;
+            foreach (var model in models)
+            {
+                var copy = ModelCloner.Clone(model);
+                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                index = Math.Clamp(index + 1, 0, NetworkList.Count);
+                NetworkList.Insert(index, copy);
+                last = copy;
+            }
+            if (last is not null) SelectedNetwork = last;
         }
 
-        /// <summary>复制网络到内存剪贴板：不修改原对象与列表，仅停止状态可用</summary>
+        /// <summary>复制网络到内存剪贴板（支持多选）：不修改原对象与列表，仅停止状态可用</summary>
         [RelayCommand(CanExecute = nameof(IsStopped))]
-        void CopyNetwork(NetworkConfigModel? model)
+        void CopyNetwork(object? parameter)
         {
-            if (model is null) return;
-            ModelClipboard.Copy(model);
+            var models = ListSelection.Of<NetworkConfigModel>(parameter);
+            if (models.Count == 0) return;
+            ModelClipboard.CopyMany(models);
         }
 
         bool CanPasteNetwork => IsStopped && ModelClipboard.CanPaste<NetworkConfigModel>();
 
-        /// <summary>粘贴网络：从剪贴板快照克隆新对象插入选中项之后；类型不匹配时菜单项已禁用</summary>
+        /// <summary>粘贴网络（支持一次粘贴多个）：从剪贴板快照克隆，按锚点顺序插入；类型不匹配时菜单项已禁用</summary>
         [RelayCommand(CanExecute = nameof(CanPasteNetwork))]
-        void PasteNetwork(NetworkConfigModel? target)
+        void PasteNetwork(object? parameter)
         {
-            var copy = ModelClipboard.CreatePasteCopy<NetworkConfigModel>();
-            if (copy is null) return;
-            copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+            var copies = ModelClipboard.CreatePasteCopies<NetworkConfigModel>();
+            if (copies.Count == 0) return;
+            var target = ListSelection.Anchor<NetworkConfigModel>(parameter);
 
             int index = target is not null ? NetworkList.IndexOf(target) : -1;
             if (index < 0) index = NetworkList.Count - 1;
-            NetworkList.Insert(index + 1, copy);
-            SelectedNetwork = copy;
+            foreach (var copy in copies)
+            {
+                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                index = Math.Clamp(index + 1, 0, NetworkList.Count);
+                NetworkList.Insert(index, copy);
+            }
+            SelectedNetwork = copies[^1];
         }
 
         [RelayCommand(CanExecute = nameof(IsStopped))]

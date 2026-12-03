@@ -155,6 +155,19 @@ namespace 通用模拟器
             }
         }
 
+        /// <summary>
+        /// 右键修正多选：右键点在未选中项上时改为只选中该项；点在已选中项上时保留多选。
+        /// 避免“右键复制/删除”作用到与视觉不一致的旧选中项。
+        /// </summary>
+        private void ListView_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (sender is not ListView lv) return;
+            if (ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) is not ListViewItem item) return;
+            if (item.IsSelected) return;
+            lv.SelectedItems.Clear();
+            item.IsSelected = true;
+        }
+
         private void lvStation_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
             if(sender is ListView lw)
