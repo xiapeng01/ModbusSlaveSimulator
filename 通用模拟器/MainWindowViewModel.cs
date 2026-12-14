@@ -671,5 +671,29 @@ namespace 通用模拟器
             }
         }
 
+        /// <summary>
+        /// 把规则从 source 移动到 target（拖拽到其它从站）：保留规则对象与全部参数。
+        /// 规则对其它从站的引用以 Guid 保存、与规则自身归属无关，移动后依然有效，无需改写。仅停止状态可用。
+        /// </summary>
+        public void MoveRulersToStation(StationInformationModel source, StationInformationModel target,
+            IReadOnlyList<RulerModel> rulers, int? insertIndex = null)
+        {
+            if (ReferenceEquals(source, target) || !source.CanEdit || !target.CanEdit) return;
+            var moving = rulers.Where(r => source.RulerList.Contains(r)).ToList();
+            if (moving.Count == 0) return;
+
+            foreach (var r in moving) source.RulerList.Remove(r);
+            int index = insertIndex is null
+                ? target.RulerList.Count
+                : Math.Clamp(insertIndex.Value, 0, target.RulerList.Count);
+            foreach (var r in moving) target.RulerList.Insert(index++, r);
+
+            // 修正选中项：源站点可能失去了当前选中规则
+            if (source.SelectedRuler is null || !source.RulerList.Contains(source.SelectedRuler))
+                source.SelectedRuler = source.RulerList.FirstOrDefault();
+            // 目标站点选中最后移入的规则（可能是当前显示的站点）
+            if (target.RulerList.Contains(moving[^1])) target.SelectedRuler = moving[^1];
+        }
+
     }
 }

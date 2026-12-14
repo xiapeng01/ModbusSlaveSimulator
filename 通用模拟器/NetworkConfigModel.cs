@@ -764,6 +764,28 @@ namespace 通用模拟器
             catch { if (!RulerList.Contains(item)) RulerList.Add(item); }
             SelectedRuler = item;  // RemoveAt 会使 ListView 清空选中，这里恢复
         }
+
+        /// <summary>
+        /// 拖拽排序（同一从站内）：把 rulers 从原位置移除后，按落点插入到 target 附近；
+        /// target 为 null 表示插到末尾，insertAfter 表示插到 target 之后。仅停止状态可用。
+        /// </summary>
+        public void ReorderRulers(IEnumerable<RulerModel> rulers, RulerModel? target, bool insertAfter)
+        {
+            if (!CanEdit) return;
+            var moving = rulers.Where(r => RulerList.Contains(r)).ToList();
+            if (moving.Count == 0) return;
+            // 落点就在被拖拽项自身上时不产生任何变化
+            if (target is not null && moving.Contains(target)) return;
+
+            foreach (var r in moving) RulerList.Remove(r);
+            int index = target is not null && RulerList.Contains(target)
+                ? RulerList.IndexOf(target) + (insertAfter ? 1 : 0)
+                : RulerList.Count;
+            index = Math.Clamp(index, 0, RulerList.Count);
+            foreach (var r in moving) RulerList.Insert(index++, r);
+
+            if (RulerList.Contains(moving[0])) SelectedRuler = moving[0];
+        }
     }
 
     public partial class RulerModel:ObservableObject

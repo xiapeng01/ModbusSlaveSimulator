@@ -184,9 +184,10 @@ namespace 通用模拟器
             }
         }
 
-        #region 从站列表拖拽：本网络内排序 / 拖到其它网络视为移动
+        #region 列表拖拽：网络内排序 / 拖到其它容器视为移动（从站、规则均支持多选）
 
         const string StationDragFormat = "通用模拟器.StationDragData";
+        const string RulerDragFormat = "通用模拟器.RulerDragData";
 
         sealed class StationDragPayload
         {
@@ -199,86 +200,142 @@ namespace 通用模拟器
             public List<StationInformationModel> Stations { get; }
         }
 
-        Point? dragStartPoint;
-        StationInformationModel? dragCandidate;
-        // 按下瞬间快照的多选集合：必须早于 WPF 默认 MouseDown 处理，
-        // 否则 Extended 模式下按下已选中项会清空其它选择，等到 MouseMove 就只剩一项。
-        List<StationInformationModel>? dragCandidates;
-        bool stationDragPending;
+        sealed class RulerDragPayload
+        {
+            public RulerDragPayload(StationInformationModel sourceStation, List<RulerModel> rulers)
+            {
+                SourceStation = sourceStation;
+                Rulers = rulers;
+            }
+            public StationInformationModel SourceStation { get; }
+            public List<RulerModel> Rulers { get; }
+        }
+
+        /// <summary>一次潜在拖拽的状态：候选项、按下瞬间的多选快照、起点。用泛型在从站/规则列表间复用。</summary>
+        struct DragCandidate<T> where T : class
+        {
+            public Point? Start;
+            public T? Item;
+            public List<T>? Multi;
+            public bool Pending;
+        }
+
+        DragCandidate<StationInformationModel> stationDrag;
+        DragCandidate<RulerModel> rulerDrag;
 
         static StationDragPayload? GetStationDrag(IDataObject data)
             => data.GetData(StationDragFormat) as StationDragPayload;
 
-        // 左键按下时记录候选站点与多选快照；未超过阈值不启动拖拽，因此不影响普通单击与双击
+        static RulerDragPayload? GetRulerDrag(IDataObject data)
+            => data.GetData(RulerDragFormat) as RulerDragPayload;
+
+        // 必须在 PreviewMouseLeftButtonDown（早于 WPF 默认处理）快照多选：
+        // Extended 模式下无修饰键按下已选中项会收敛为单选，等到 MouseMove 再读 SelectedItems 就只剩一项。
+        static bool CaptureDrag<T>(ListView lv, MouseButtonEventArgs e, out DragCandidate<T> state) where T : class
+        {
+            state = default;
+            // 复选框等交互控件上不发起拖拽，避免误触
+            if (e.OriginalSource is CheckBox or Button) return false;
+            if (ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) is not ListViewItem container) return false;
+            if (container.DataContext is not T item) return false;
+            state.Item = item;
+            state.Start = e.GetPosition(null);
+            state.Pending = true;
+            if (lv.SelectedItems.Count > 1 && lv.SelectedItems.Contains(item))
+                state.Multi = lv.SelectedItems.OfType<T>().ToList();
+            return true;
+        }
+
+        // 超过阈值启动拖拽时调用：恢复多选高亮（WPF 可能已收敛为单选）并返回本组项
+        static List<T>? PrepareDrag<T>(ListView lv, DragCandidate<T> state) where T : class
+        {
+            if (state.Item is null) return null;
+            lv.SelectedItems.Clear();
+            var items = state.Multi is { Count: > 1 } ? state.Multi : new List<T> { state.Item };
+            foreach (var s in items) lv.SelectedItems.Add(s);
+            return items;
+        }
+
+        static bool PassedThreshold(Point? start, Point current)
+            => start is not null &&
+               (Math.Abs(current.X - start.Value.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+                Math.Abs(current.Y - start.Value.Y) >= SystemParameters.MinimumVerticalDragDistance);
+
+        // 当前显示的站点：规则列表的 DataContext 来自 lvStation 的选中项
+        static StationInformationModel? CurrentStation(MainWindowViewModel? vm, ListView lv)
+            => lv.DataContext as StationInformationModel ?? vm?.SelectedNetwork?.SelectedStation;
+
+        // ---------- 从站列表 ----------
+
         void LvStation_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            stationDragPending = false;
-            dragCandidate = null;
-            dragCandidates = null;
-            // 复选框等交互控件上不发起拖拽，避免误触
-            if (e.OriginalSource is CheckBox or Button) return;
+            stationDrag = default;
             if (sender is not ListView lv) return;
-            var vm = DataContext as MainWindowViewModel;
-            var network = vm?.SelectedNetwork;
-            if (network is null || !network.CanEdit) return;
-            if (ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) is not ListViewItem container) return;
-            if (container.DataContext is not StationInformationModel station) return;
-            dragCandidate = station;
-            // 在 WPF 默认处理之前快照：Extended 模式下无修饰键按下已选中项会收敛为单选，
-            // 若等到 MouseMove 再读 SelectedItems，多选就丢了。
-            if (lv.SelectedItems.Count > 1 && lv.SelectedItems.Contains(station))
-                dragCandidates = lv.SelectedItems.OfType<StationInformationModel>()
-                    .Where(s => network.StationList.Contains(s))
-                    .OrderBy(s => network.StationList.IndexOf(s))
-                    .ToList();
-            dragStartPoint = e.GetPosition(null);
-            stationDragPending = true;
+            if ((DataContext as MainWindowViewModel)?.SelectedNetwork is not { CanEdit: true }) return;
+            CaptureDrag(lv, e, out stationDrag);
         }
 
         void LvStation_MouseMove(object sender, MouseEventArgs e)
         {
-            if (!stationDragPending || e.LeftButton != MouseButtonState.Pressed || dragStartPoint is null) return;
-            var current = e.GetPosition(null);
-            if (Math.Abs(current.X - dragStartPoint.Value.X) < SystemParameters.MinimumHorizontalDragDistance &&
-                Math.Abs(current.Y - dragStartPoint.Value.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            if (!stationDrag.Pending || e.LeftButton != MouseButtonState.Pressed) return;
+            if (!PassedThreshold(stationDrag.Start, e.GetPosition(null))) return;
 
-            stationDragPending = false;
-            if (sender is not ListView lv || dragCandidate is null) return;
-            var vm = DataContext as MainWindowViewModel;
-            var source = vm?.SelectedNetwork;
+            stationDrag.Pending = false;
+            if (sender is not ListView lv) return;
+            var source = (DataContext as MainWindowViewModel)?.SelectedNetwork;
             if (source is null || !source.CanEdit) return;
 
-            // 用按下瞬间快照的多选集合整组拖动；未多选则先只选中被拖项。
-            // 同时恢复视觉选中：WPF 的默认 MouseDown 可能已把选择收敛为单项。
-            List<StationInformationModel> stations;
-            if (dragCandidates is { Count: > 1 })
-            {
-                lv.SelectedItems.Clear();
-                foreach (var s in dragCandidates) lv.SelectedItems.Add(s);
-                stations = dragCandidates;
-            }
-            else
-            {
-                lv.SelectedItems.Clear();
-                lv.SelectedItems.Add(dragCandidate);
-                stations = new List<StationInformationModel> { dragCandidate };
-            }
-            // 过滤掉期间已不在源列表中的项
-            stations = stations.Where(s => source.StationList.Contains(s)).ToList();
+            var items = PrepareDrag(lv, stationDrag);
+            if (items is null) return;
+            var stations = items.Where(s => source.StationList.Contains(s))
+                .OrderBy(s => source.StationList.IndexOf(s)).ToList();
             if (stations.Count == 0) return;
 
             var payload = new StationDragPayload(source, stations);
             DragDrop.DoDragDrop(lv, new DataObject(StationDragFormat, payload), DragDropEffects.Move);
         }
 
-        static StationInformationModel? GetStationUnderDrag(ListView lv, DragEventArgs e, out bool insertAfter)
+        // ---------- 规则列表 ----------
+
+        void LvRuler_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            rulerDrag = default;
+            if (sender is not ListView lv) return;
+            var station = CurrentStation(DataContext as MainWindowViewModel, lv);
+            if (station is null || !station.CanEdit) return;
+            CaptureDrag(lv, e, out rulerDrag);
+        }
+
+        void LvRuler_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (!rulerDrag.Pending || e.LeftButton != MouseButtonState.Pressed) return;
+            if (!PassedThreshold(rulerDrag.Start, e.GetPosition(null))) return;
+
+            rulerDrag.Pending = false;
+            if (sender is not ListView lv) return;
+            var station = CurrentStation(DataContext as MainWindowViewModel, lv);
+            if (station is null || !station.CanEdit) return;
+
+            var items = PrepareDrag(lv, rulerDrag);
+            if (items is null) return;
+            var rulers = items.Where(r => station.RulerList.Contains(r))
+                .OrderBy(r => station.RulerList.IndexOf(r)).ToList();
+            if (rulers.Count == 0) return;
+
+            var payload = new RulerDragPayload(station, rulers);
+            DragDrop.DoDragDrop(lv, new DataObject(RulerDragFormat, payload), DragDropEffects.Move);
+        }
+
+        // ---------- 落点解析 ----------
+
+        static T? GetItemUnderDrag<T>(ListView lv, DragEventArgs e, out bool insertAfter) where T : class
         {
             insertAfter = false;
             var container = ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) as ListViewItem;
-            if (container?.DataContext is not StationInformationModel station) return null;
+            if (container?.DataContext is not T item) return null;
             // 落在项的下半部分时插到该项之后
             insertAfter = e.GetPosition(container).Y > container.ActualHeight / 2;
-            return station;
+            return item;
         }
 
         static NetworkConfigModel? GetNetworkUnderDrag(ListView lv, DragEventArgs e)
@@ -287,38 +344,106 @@ namespace 通用模拟器
             return container?.DataContext as NetworkConfigModel;
         }
 
+        // ---------- 从站列表作为放置目标：既收从站（跨网络移动），也收规则（移动到该从站） ----------
+
         void LvStation_DragOver(object sender, DragEventArgs e)
         {
             e.Effects = DragDropEffects.None;
-            var payload = GetStationDrag(e.Data);
-            var target = (DataContext as MainWindowViewModel)?.SelectedNetwork;
-            if (payload is not null && target is not null && target.CanEdit && payload.SourceNetwork.CanEdit)
-                e.Effects = DragDropEffects.Move;
+            if (sender is ListView lv)
+            {
+                var stationPayload = GetStationDrag(e.Data);
+                var rulerPayload = GetRulerDrag(e.Data);
+                if (stationPayload is not null)
+                {
+                    var network = (DataContext as MainWindowViewModel)?.SelectedNetwork;
+                    if (network is not null && network.CanEdit && stationPayload.SourceNetwork.CanEdit)
+                        e.Effects = DragDropEffects.Move;
+                }
+                else if (rulerPayload is not null)
+                {
+                    var target = GetItemUnderDrag<StationInformationModel>(lv, e, out _);
+                    if (target is not null && target.CanEdit && rulerPayload.SourceStation.CanEdit &&
+                        !ReferenceEquals(target, rulerPayload.SourceStation))
+                        e.Effects = DragDropEffects.Move;
+                }
+            }
             e.Handled = true;
         }
 
         void LvStation_Drop(object sender, DragEventArgs e)
         {
-            var payload = GetStationDrag(e.Data);
+            if (sender is not ListView lv) return;
             var vm = DataContext as MainWindowViewModel;
-            var target = vm?.SelectedNetwork;
-            if (payload is null || vm is null || target is null || !target.CanEdit || !payload.SourceNetwork.CanEdit) return;
+            var stationPayload = GetStationDrag(e.Data);
+            var rulerPayload = GetRulerDrag(e.Data);
+
+            if (stationPayload is not null)
+            {
+                var network = vm?.SelectedNetwork;
+                if (network is null || !network.CanEdit || !stationPayload.SourceNetwork.CanEdit) return;
+                var station = GetItemUnderDrag<StationInformationModel>(lv, e, out bool insertAfter);
+                if (ReferenceEquals(stationPayload.SourceNetwork, network))
+                {
+                    // 本网络内：拖拽排序
+                    vm!.ReorderStationsInNetwork(network, stationPayload.Stations, station, insertAfter);
+                }
+                else
+                {
+                    // 跨网络：视为移动，插入到落点附近
+                    int? index = station is null ? null : network.StationList.IndexOf(station) + (insertAfter ? 1 : 0);
+                    vm!.MoveStationsToNetwork(stationPayload.SourceNetwork, network, stationPayload.Stations, index);
+                }
+                e.Handled = true;
+                return;
+            }
+
+            if (rulerPayload is not null)
+            {
+                var target = GetItemUnderDrag<StationInformationModel>(lv, e, out _);
+                if (target is null || !target.CanEdit || !rulerPayload.SourceStation.CanEdit) return;
+                // 放到从站上：追加到目标从站规则列表末尾（规则没有“从站内位置”的落点信息）
+                vm?.MoveRulersToStation(rulerPayload.SourceStation, target, rulerPayload.Rulers);
+                e.Handled = true;
+            }
+        }
+
+        // ---------- 规则列表作为放置目标 ----------
+
+        void LvRuler_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = DragDropEffects.None;
+            var payload = GetRulerDrag(e.Data);
+            var vm = DataContext as MainWindowViewModel;
+            var station = vm?.SelectedNetwork?.SelectedStation;
+            if (payload is not null && station is not null && station.CanEdit && payload.SourceStation.CanEdit)
+                e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        }
+
+        void LvRuler_Drop(object sender, DragEventArgs e)
+        {
+            var payload = GetRulerDrag(e.Data);
+            var vm = DataContext as MainWindowViewModel;
+            var target = vm?.SelectedNetwork?.SelectedStation;
+            if (payload is null || vm is null || target is null || !target.CanEdit || !payload.SourceStation.CanEdit) return;
             if (sender is not ListView lv) return;
 
-            var station = GetStationUnderDrag(lv, e, out bool insertAfter);
-            if (ReferenceEquals(payload.SourceNetwork, target))
+            var ruler = GetItemUnderDrag<RulerModel>(lv, e, out bool insertAfter);
+            if (ReferenceEquals(payload.SourceStation, target))
             {
-                // 本网络内：拖拽排序
-                vm.ReorderStationsInNetwork(target, payload.Stations, station, insertAfter);
+                // 本从站内：拖拽排序
+                target.ReorderRulers(payload.Rulers, ruler, insertAfter);
             }
             else
             {
-                // 跨网络放到站点列表：视为移动，插入到落点附近
-                int? index = station is null ? null : target.StationList.IndexOf(station) + (insertAfter ? 1 : 0);
-                vm.MoveStationsToNetwork(payload.SourceNetwork, target, payload.Stations, index);
+                // 跨从站：视为移动，插入到落点附近
+                int? index = ruler is null ? null : target.RulerList.IndexOf(ruler) + (insertAfter ? 1 : 0);
+                vm.MoveRulersToStation(payload.SourceStation, target, payload.Rulers, index);
             }
             e.Handled = true;
         }
+
+        // ---------- 网络列表作为放置目标：只接收从站（跨网络移动） ----------
 
         void LvNetwork_DragOver(object sender, DragEventArgs e)
         {

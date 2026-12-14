@@ -420,7 +420,7 @@
                                                                       PreviewMouseLeftButtonDown="LvStation_PreviewMouseLeftButtonDown"
                                                                       MouseMove="LvStation_MouseMove"
                                                                       DragOver="LvStation_DragOver" Drop="LvStation_Drop"
-                                                                      ToolTip="拖动从站可在当前网络内排序；多选后拖到左侧网络可移动到其它网络（仅停止状态可用）">
+                                                                      ToolTip="拖动从站可在当前网络内排序；多选后拖到左侧网络可移动到其它网络。也可把规则拖到这里移动到所选从站（仅停止状态可用）">
                                                                 <ListView.ContextMenu>
                                                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyStationCommand}"
@@ -594,7 +594,12 @@
                                                                                         <Grid>
                                                                                             <ListView x:Name="lvRuler" ItemsSource="{Binding RulerList}"
                                                                                                       SelectionMode="Extended" PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown"
-                                                                                                      SelectedItem="{Binding SelectedRuler, Mode=TwoWay}" SelectedIndex="0">
+                                                                                                      SelectedItem="{Binding SelectedRuler, Mode=TwoWay}" SelectedIndex="0"
+                                                                                                      AllowDrop="True"
+                                                                                                      PreviewMouseLeftButtonDown="LvRuler_PreviewMouseLeftButtonDown"
+                                                                                                      MouseMove="LvRuler_MouseMove"
+                                                                                                      DragOver="LvRuler_DragOver" Drop="LvRuler_Drop"
+                                                                                                      ToolTip="拖动规则可在本从站内排序；多选后拖到左侧从站列表可移动到其它从站（仅停止状态可用）">
                                                                                                 <ListView.ContextMenu>
                                                                                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                                                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyRulerCommand}"
