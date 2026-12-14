@@ -20,11 +20,14 @@
 
 ## 下载与安装
 
-在仓库右侧 **Releases** 中下载最新版安装包：
+在仓库右侧 **Releases** 中下载最新版，两个安装包功能完全一致，仅运行时依赖不同：
 
-```
-Modbus从站模拟器-v<版本>-Setup.exe
-```
+| 安装包 | 运行时依赖 | 说明 |
+| --- | --- | --- |
+| `Modbus从站模拟器-v<版本>-Setup.exe` | 需本机已安装 .NET 10 桌面运行时 | 体积约 2 MB，适合已装 .NET 的机器 |
+| `Modbus从站模拟器-v<版本>-Setup-SelfContained.exe` | **无需安装 .NET**（自带 win-x64 运行时） | 体积约 140 MB，适合干净环境离线部署 |
+
+不确定选哪个：本机没装 .NET 10 就下 **SelfContained** 版；已装 .NET 10 选普通版更省空间。
 
 双击运行即可，安装向导会：
 
@@ -34,7 +37,7 @@ Modbus从站模拟器-v<版本>-Setup.exe
 
 卸载：开始菜单 → `Modbus从站模拟器` → 卸载，或「设置 → 已安装的应用」中卸载。
 
-> 运行需要 **.NET 10 运行时**；若目标机器未安装，请先到 [dotnet.microsoft.com](https://dotnet.microsoft.com/download) 下载 .NET 10 Desktop Runtime。
+> 普通版运行需要 **.NET 10 桌面运行时**；若目标机器未安装，请到 [dotnet.microsoft.com](https://dotnet.microsoft.com/download) 下载，或改用自带的 SelfContained 版。
 > 监听 502 端口在 Windows 下可能需要管理员权限，建议先用 5020 之类端口测试。
 
 ---
@@ -49,19 +52,29 @@ dotnet run --project 通用模拟器/通用模拟器.csproj
 生成安装包（需要本机安装 [NSIS](https://nsis.sourceforge.io/)）：
 
 ```powershell
+# 不含运行时（约 2 MB，需本机已装 .NET 10）
 dotnet publish 通用模拟器/通用模拟器.csproj -c Release -o publish /p:DebugType=none
 makensis /DAPP_VERSION=1.0.0.0 /DPUBLISH_DIR="$PWD\publish" /DOUTFILE="$PWD\Setup.exe" installer/setup.nsi
+
+# 自带运行时（win-x64，约 140 MB，无需 .NET）
+dotnet publish 通用模拟器/通用模拟器.csproj -c Release -r win-x64 --self-contained true -o publish-selfcontained /p:DebugType=none
+makensis /DAPP_VERSION=1.0.0.0 /DPUBLISH_DIR="$PWD\publish-selfcontained" /DOUTFILE="$PWD\Setup-SelfContained.exe" installer/setup.nsi
 ```
 
 ---
 
 ## 自动发布
 
-推送到 `main` / `master` 会自动触发 `.github/workflows/release.yml`：编译 → 读取程序集版本号 → 用 NSIS 生成同名版本号的安装包 → 上传构件并创建 GitHub Release（标签 `v<版本>`）。
+推送到 `main` / `master` 会自动触发 `.github/workflows/release.yml`：分别发布「不含运行时」与「自带运行时 win-x64」两个版本 → 读取程序集版本号 → 各用一个 NSIS 安装包打包 → 两个安装包一起上传构件并创建 GitHub Release（标签 `v<版本>`）。
 
 ---
 
 ## 更新日志
+
+### 2026-12-14
+
+- 从站列表支持拖拽：在本网络内拖动可排序（多选整组移动，按落点在目标项前/后插入）；多选后拖到左侧网络列表的某个网络上视为**移动到该网络**（站点对象及规则整体保留，站号冲突自动分配空闲号，跨网络规则引用同步更新网络 Guid）。仅在停止状态可用。
+- 自动发布同时生成两个安装包：`Setup.exe`（不含运行时，约 2 MB，需 .NET 10）与 `Setup-SelfContained.exe`（自带 win-x64 运行时，约 140 MB），一起上传到同一次 Release。
 
 ### 2026-11-23
 

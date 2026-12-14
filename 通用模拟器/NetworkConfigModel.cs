@@ -290,6 +290,29 @@ namespace 通用模拟器
             SelectedStation = item;  // RemoveAt 会使 ListView 清空选中，这里恢复
         }
 
+        /// <summary>
+        /// 拖拽排序（同一网络内）：把 stations 从原位置移除后，按落点插入到 target 附近；
+        /// target 为 null 表示插到末尾，insertAfter 表示插到 target 之后。仅停止状态可用。
+        /// </summary>
+        public void ReorderStations(IEnumerable<StationInformationModel> stations,
+            StationInformationModel? target, bool insertAfter)
+        {
+            if (!CanEdit) return;
+            var moving = stations.Where(s => StationList.Contains(s)).ToList();
+            if (moving.Count == 0) return;
+            // 落点就在被拖拽项自身上时不产生任何变化
+            if (target is not null && moving.Contains(target)) return;
+
+            foreach (var s in moving) StationList.Remove(s);
+            int index = target is not null && StationList.Contains(target)
+                ? StationList.IndexOf(target) + (insertAfter ? 1 : 0)
+                : StationList.Count;
+            index = Math.Clamp(index, 0, StationList.Count);
+            foreach (var s in moving) StationList.Insert(index++, s);
+
+            if (StationList.Contains(moving[0])) SelectedStation = moving[0];
+        }
+
         bool isDsiposed = false;
         /// <summary>当前网络是否已被释放（释放后监听任务抛出的异常属预期行为，不应报错）</summary>
         bool released;

@@ -157,7 +157,9 @@
                         <Grid Grid.Row="1">
                             <ListView x:Name="lvNetwork" ItemsSource="{Binding NetworkList}" Margin="8" SelectionMode="Extended"
                                       SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" SelectedIndex="0"
-                                      PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown">
+                                      PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown"
+                                      AllowDrop="True" DragOver="LvNetwork_DragOver" Drop="LvNetwork_Drop"
+                                      ToolTip="把从站拖到某个网络上，可将其移动到该网络（仅停止状态可用）">
                                 <ListView.ContextMenu>
                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyNetworkCommand}"
@@ -413,7 +415,12 @@
                                                         <Grid>
                                                             <ListView x:Name="lvStation" ItemsSource="{Binding StationList}" MouseDoubleClick="lvStation_MouseDoubleClick"
                                                                       SelectionMode="Extended" PreviewMouseRightButtonDown="ListView_PreviewMouseRightButtonDown"
-                                                                      SelectedItem="{Binding SelectedStation, Mode=TwoWay}" SelectedIndex="0">
+                                                                      SelectedItem="{Binding SelectedStation, Mode=TwoWay}" SelectedIndex="0"
+                                                                      AllowDrop="True"
+                                                                      PreviewMouseLeftButtonDown="LvStation_PreviewMouseLeftButtonDown"
+                                                                      MouseMove="LvStation_MouseMove"
+                                                                      DragOver="LvStation_DragOver" Drop="LvStation_Drop"
+                                                                      ToolTip="拖动从站可在当前网络内排序；多选后拖到左侧网络可移动到其它网络（仅停止状态可用）">
                                                                 <ListView.ContextMenu>
                                                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                                         <MenuItem Header="复制" Style="{StaticResource ContextMenuItemStyle}" Command="{Binding CopyStationCommand}"

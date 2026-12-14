@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Shell;
 
@@ -182,5 +183,167 @@ namespace 通用模拟器
                 }
             }
         }
+
+        #region 从站列表拖拽：本网络内排序 / 拖到其它网络视为移动
+
+        const string StationDragFormat = "通用模拟器.StationDragData";
+
+        sealed class StationDragPayload
+        {
+            public StationDragPayload(NetworkConfigModel sourceNetwork, List<StationInformationModel> stations)
+            {
+                SourceNetwork = sourceNetwork;
+                Stations = stations;
+            }
+            public NetworkConfigModel SourceNetwork { get; }
+            public List<StationInformationModel> Stations { get; }
+        }
+
+        Point? dragStartPoint;
+        StationInformationModel? dragCandidate;
+        // 按下瞬间快照的多选集合：必须早于 WPF 默认 MouseDown 处理，
+        // 否则 Extended 模式下按下已选中项会清空其它选择，等到 MouseMove 就只剩一项。
+        List<StationInformationModel>? dragCandidates;
+        bool stationDragPending;
+
+        static StationDragPayload? GetStationDrag(IDataObject data)
+            => data.GetData(StationDragFormat) as StationDragPayload;
+
+        // 左键按下时记录候选站点与多选快照；未超过阈值不启动拖拽，因此不影响普通单击与双击
+        void LvStation_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            stationDragPending = false;
+            dragCandidate = null;
+            dragCandidates = null;
+            // 复选框等交互控件上不发起拖拽，避免误触
+            if (e.OriginalSource is CheckBox or Button) return;
+            if (sender is not ListView lv) return;
+            var vm = DataContext as MainWindowViewModel;
+            var network = vm?.SelectedNetwork;
+            if (network is null || !network.CanEdit) return;
+            if (ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) is not ListViewItem container) return;
+            if (container.DataContext is not StationInformationModel station) return;
+            dragCandidate = station;
+            // 在 WPF 默认处理之前快照：Extended 模式下无修饰键按下已选中项会收敛为单选，
+            // 若等到 MouseMove 再读 SelectedItems，多选就丢了。
+            if (lv.SelectedItems.Count > 1 && lv.SelectedItems.Contains(station))
+                dragCandidates = lv.SelectedItems.OfType<StationInformationModel>()
+                    .Where(s => network.StationList.Contains(s))
+                    .OrderBy(s => network.StationList.IndexOf(s))
+                    .ToList();
+            dragStartPoint = e.GetPosition(null);
+            stationDragPending = true;
+        }
+
+        void LvStation_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (!stationDragPending || e.LeftButton != MouseButtonState.Pressed || dragStartPoint is null) return;
+            var current = e.GetPosition(null);
+            if (Math.Abs(current.X - dragStartPoint.Value.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(current.Y - dragStartPoint.Value.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+
+            stationDragPending = false;
+            if (sender is not ListView lv || dragCandidate is null) return;
+            var vm = DataContext as MainWindowViewModel;
+            var source = vm?.SelectedNetwork;
+            if (source is null || !source.CanEdit) return;
+
+            // 用按下瞬间快照的多选集合整组拖动；未多选则先只选中被拖项。
+            // 同时恢复视觉选中：WPF 的默认 MouseDown 可能已把选择收敛为单项。
+            List<StationInformationModel> stations;
+            if (dragCandidates is { Count: > 1 })
+            {
+                lv.SelectedItems.Clear();
+                foreach (var s in dragCandidates) lv.SelectedItems.Add(s);
+                stations = dragCandidates;
+            }
+            else
+            {
+                lv.SelectedItems.Clear();
+                lv.SelectedItems.Add(dragCandidate);
+                stations = new List<StationInformationModel> { dragCandidate };
+            }
+            // 过滤掉期间已不在源列表中的项
+            stations = stations.Where(s => source.StationList.Contains(s)).ToList();
+            if (stations.Count == 0) return;
+
+            var payload = new StationDragPayload(source, stations);
+            DragDrop.DoDragDrop(lv, new DataObject(StationDragFormat, payload), DragDropEffects.Move);
+        }
+
+        static StationInformationModel? GetStationUnderDrag(ListView lv, DragEventArgs e, out bool insertAfter)
+        {
+            insertAfter = false;
+            var container = ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) as ListViewItem;
+            if (container?.DataContext is not StationInformationModel station) return null;
+            // 落在项的下半部分时插到该项之后
+            insertAfter = e.GetPosition(container).Y > container.ActualHeight / 2;
+            return station;
+        }
+
+        static NetworkConfigModel? GetNetworkUnderDrag(ListView lv, DragEventArgs e)
+        {
+            var container = ItemsControl.ContainerFromElement(lv, e.OriginalSource as DependencyObject) as ListViewItem;
+            return container?.DataContext as NetworkConfigModel;
+        }
+
+        void LvStation_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = DragDropEffects.None;
+            var payload = GetStationDrag(e.Data);
+            var target = (DataContext as MainWindowViewModel)?.SelectedNetwork;
+            if (payload is not null && target is not null && target.CanEdit && payload.SourceNetwork.CanEdit)
+                e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        }
+
+        void LvStation_Drop(object sender, DragEventArgs e)
+        {
+            var payload = GetStationDrag(e.Data);
+            var vm = DataContext as MainWindowViewModel;
+            var target = vm?.SelectedNetwork;
+            if (payload is null || vm is null || target is null || !target.CanEdit || !payload.SourceNetwork.CanEdit) return;
+            if (sender is not ListView lv) return;
+
+            var station = GetStationUnderDrag(lv, e, out bool insertAfter);
+            if (ReferenceEquals(payload.SourceNetwork, target))
+            {
+                // 本网络内：拖拽排序
+                vm.ReorderStationsInNetwork(target, payload.Stations, station, insertAfter);
+            }
+            else
+            {
+                // 跨网络放到站点列表：视为移动，插入到落点附近
+                int? index = station is null ? null : target.StationList.IndexOf(station) + (insertAfter ? 1 : 0);
+                vm.MoveStationsToNetwork(payload.SourceNetwork, target, payload.Stations, index);
+            }
+            e.Handled = true;
+        }
+
+        void LvNetwork_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = DragDropEffects.None;
+            var payload = GetStationDrag(e.Data);
+            if (payload is not null && sender is ListView lv)
+            {
+                var target = GetNetworkUnderDrag(lv, e);
+                if (target is not null && target.CanEdit && payload.SourceNetwork.CanEdit &&
+                    !ReferenceEquals(target, payload.SourceNetwork))
+                    e.Effects = DragDropEffects.Move;
+            }
+            e.Handled = true;
+        }
+
+        void LvNetwork_Drop(object sender, DragEventArgs e)
+        {
+            var payload = GetStationDrag(e.Data);
+            if (payload is null || sender is not ListView lv) return;
+            var target = GetNetworkUnderDrag(lv, e);
+            if (target is null || !target.CanEdit || !payload.SourceNetwork.CanEdit) return;
+            (DataContext as MainWindowViewModel)?.MoveStationsToNetwork(payload.SourceNetwork, target, payload.Stations);
+            e.Handled = true;
+        }
+
+        #endregion
     }
 }

@@ -249,9 +249,12 @@ namespace 通用模拟器
             NetworkList.ListChanged += (_, __) =>
             {
                 OnPropertyChanged(nameof(NetworkList));
-                RefreshStationTargets();
+                if (!suppressStationTargetRefresh) RefreshStationTargets();
             };
-            NetworkConfigModel.StationsChanged += (_, __) => RefreshStationTargets();
+            NetworkConfigModel.StationsChanged += (_, __) =>
+            {
+                if (!suppressStationTargetRefresh) RefreshStationTargets();
+            };
             // 剪贴板内容变化后刷新各级粘贴命令的可用状态
             ModelClipboard.Changed += (_, __) =>
             {
@@ -500,6 +503,8 @@ namespace 通用模拟器
         }
 
         bool refreshingStationTargets;
+        /// <summary>跨网络移动站点期间暂停选项刷新：避免移除/加入的中间态清空规则里对移动站点的引用</summary>
+        bool suppressStationTargetRefresh;
 
         /// <summary>刷新所有站点下拉选项（供伺服流量泵选择输出目标）</summary>
         public void RefreshStationTargets()
@@ -574,6 +579,96 @@ namespace 通用模拟器
                             ruler.SyncTargetOptions();
             }
             finally { refreshingStationTargets = false; }
+        }
+
+        /// <summary>
+        /// 同一网络内拖拽排序。移除/插入会多次触发列表变更通知，
+        /// 期间暂停选项刷新，避免中间态清空规则引用并减少无谓的全量重绑定。
+        /// </summary>
+        public void ReorderStationsInNetwork(NetworkConfigModel network,
+            IReadOnlyList<StationInformationModel> stations, StationInformationModel? target, bool insertAfter)
+        {
+            suppressStationTargetRefresh = true;
+            try { network.ReorderStations(stations, target, insertAfter); }
+            finally
+            {
+                suppressStationTargetRefresh = false;
+                RefreshStationTargets();
+            }
+        }
+
+        /// <summary>
+        /// 把站点从 source 移动到 target（拖拽到其它网络）：保留站点对象及其规则，
+        /// 目标网络站号冲突时自动分配空闲站号，并同步更新规则中以 (网络Guid,站点Guid) 保存的跨网络引用。仅停止状态可用。
+        /// </summary>
+        public void MoveStationsToNetwork(NetworkConfigModel source, NetworkConfigModel target,
+            IReadOnlyList<StationInformationModel> stations, int? insertIndex = null)
+        {
+            if (ReferenceEquals(source, target) || !source.CanEdit || !target.CanEdit) return;
+            var moving = stations.Where(s => source.StationList.Contains(s)).ToList();
+            if (moving.Count == 0) return;
+            var movedIds = new HashSet<Guid>(moving.Select(s => s.Id));
+
+            // 移除/加入会多次触发 StationsChanged；期间暂停选项刷新，
+            // 否则中间态（站点不在任何网络里）会把规则中对该站点的引用清空。
+            suppressStationTargetRefresh = true;
+            try
+            {
+                foreach (var s in moving) source.StationList.Remove(s);
+
+                int index = insertIndex is null
+                    ? target.StationList.Count
+                    : Math.Clamp(insertIndex.Value, 0, target.StationList.Count);
+                foreach (var s in moving)
+                {
+                    // Modbus 站号在同一网络内必须唯一：冲突时改分配目标网络的空闲站号
+                    if (target.StationList.Any(x => x.StationNo == s.StationNo))
+                    {
+                        int free = Enumerable.Range(1, 247)
+                            .FirstOrDefault(n => !target.StationList.Any(x => x.StationNo == n), 0);
+                        if (free > 0)
+                        {
+                            AppLogger.Warning(
+                                $"站点「{s.Name}」移动到网络「{target.Name}」时站号 {s.StationNo} 冲突，已改为 {free}。",
+                                nameof(MoveStationsToNetwork));
+                            s.StationNo = free;
+                        }
+                    }
+                    target.StationList.Insert(index++, s);
+                }
+
+                // 站点换了所属网络，规则引用里的网络 Guid 要跟着变；站点 Guid 与全部设置保持不变。
+                // 改网络 Guid 会触发下拉刷新并把不在该网络的站点 Guid 清空，故先记下站点 Guid 再写回。
+                foreach (var network in NetworkList.ToArray())
+                    foreach (var station in network.StationList.ToArray())
+                        foreach (var ruler in station.RulerList.ToArray())
+                        {
+                            if (ruler.InputNetworkId == source.Id && movedIds.Contains(ruler.InputStationId))
+                            {
+                                Guid stationId = ruler.InputStationId;
+                                ruler.InputNetworkId = target.Id;
+                                ruler.InputStationId = stationId;
+                            }
+                            if (ruler.TargetNetworkId == source.Id && movedIds.Contains(ruler.TargetStationId))
+                            {
+                                Guid stationId = ruler.TargetStationId;
+                                ruler.TargetNetworkId = target.Id;
+                                ruler.TargetStationId = stationId;
+                            }
+                        }
+
+                // 修正选中项：源网络可能失去了当前选中站点
+                if (source.SelectedStation is null || !source.StationList.Contains(source.SelectedStation))
+                    source.SelectedStation = source.StationList.FirstOrDefault();
+                // 目标网络正好是当前显示的网络时，选中最后移入的站点
+                if (ReferenceEquals(SelectedNetwork, target))
+                    target.SelectedStation = moving[^1];
+            }
+            finally
+            {
+                suppressStationTargetRefresh = false;
+                RefreshStationTargets();
+            }
         }
 
     }
