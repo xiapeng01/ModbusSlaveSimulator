@@ -78,6 +78,9 @@ namespace 通用模拟器
                 else if (str.Contains(";")) sections = str.Split(";");
                 else sections = new string[] { str};
                 if (sections is null) throw new Exception("未解析到内容");
+                // 与后台 DoWork 及 MCP write_register 共用锁，避免并发写同一 DataStore 丢更新
+                lock (station.SlaveLock)
+                {
                 if (rbBool.IsChecked is true)
                 {
                     bool[] values = sections.Select(a =>
@@ -140,6 +143,7 @@ namespace 通用模拟器
                     if (rbReadOnly.IsChecked is true) station?.Slave?.WriteStringR(adr, str);
                     if (rbReadWrite.IsChecked is true) station?.Slave?.WriteStringRW(adr, str);
                 }
+                } // lock (station.SlaveLock)
                 MessageBox.Show("成功");
             }
             catch (Exception ex)

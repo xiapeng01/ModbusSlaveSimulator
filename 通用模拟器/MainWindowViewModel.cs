@@ -33,6 +33,21 @@ namespace 通用模拟器
         public bool IsRunning => cts is not null;
         public bool IsStopped => cts is null;
 
+        /// <summary>
+        /// MCP stop_all 使用：触发停止命令并返回可等待的完成 Task（准确反映停止结束时刻）。
+        /// </summary>
+        internal Task? RequestStopForMcp()
+        {
+            if (cts is null) return null;
+            if (StopCommand is CommunityToolkit.Mvvm.Input.AsyncRelayCommand asyncCmd)
+            {
+                asyncCmd.Execute(null);
+                return asyncCmd.ExecutionTask;
+            }
+            StopCommand.Execute(null);
+            return null;
+        }
+
         protected override void OnPropertyChanged(PropertyChangedEventArgs e)
         {
             base.OnPropertyChanged(e);
@@ -259,40 +274,49 @@ namespace 通用模拟器
         readonly DispatcherTimer tickRefreshTimer;
         static readonly TimeSpan TickRefreshInterval = TimeSpan.FromMilliseconds(200);
 
+        // 静态事件处理器需保存引用以便 Dispose 退订，避免已释放 VM 被静态根引用
+        readonly EventHandler stationsChangedHandler;
+        readonly System.ComponentModel.ListChangedEventHandler networkListChangedHandler;
+        readonly EventHandler clipboardChangedHandler;
+
         public void Dispose()
         {
             clockTimer.Stop();
             tickRefreshTimer.Stop();
             McpService?.Dispose();
+
+            // 退订静态事件/委托：否则 VM 及其配置被静态根引用，释放后仍收到通知
+            NetworkConfigModel.StationsChanged -= stationsChangedHandler;
+            ModelClipboard.Changed -= clipboardChangedHandler;
+            NetworkList.ListChanged -= networkListChangedHandler;
+            RuleRuntime.ResolveSlave = null;
+
             var source = cts;
             cts = null;
             if (source is null) return;
             source.Cancel();
-            // 关闭时同步等待（最多 3 秒），确保端口/串口被释放
-            try { Task.WaitAll(tasks.ToArray(), TimeSpan.FromSeconds(3)); } catch { }
-            source.Dispose();
+            // 非阻塞：后台任务退出后自行释放 CTS，避免关闭窗口时 UI 卡住最多 3 秒
+            var oldTasks = tasks.ToArray();
             tasks.Clear();
+            _ = Task.Run(async () =>
+            {
+                try { await Task.WhenAll(oldTasks).ConfigureAwait(false); } catch { }
+                try { source.Dispose(); } catch { }
+            });
         }
 
         public MainWindowViewModel()
         {
-            LoadSetting();//加载配置
-            EnsureIds();
-            RefreshStationTargets();
-            // 规则按稳定 ID 解析目标从站（运行期对象不入配置）
-            RuleRuntime.ResolveSlave = (networkId, stationId) => FindStationByGuid(networkId, stationId)?.Slave;
-            // BindingList 增删项不会触发 Count 相关绑定刷新，这里手动通知
-            NetworkList.ListChanged += (_, __) =>
+            stationsChangedHandler = (_, __) =>
+            {
+                if (!suppressStationTargetRefresh) RefreshStationTargets();
+            };
+            networkListChangedHandler = (_, __) =>
             {
                 OnPropertyChanged(nameof(NetworkList));
                 if (!suppressStationTargetRefresh) RefreshStationTargets();
             };
-            NetworkConfigModel.StationsChanged += (_, __) =>
-            {
-                if (!suppressStationTargetRefresh) RefreshStationTargets();
-            };
-            // 剪贴板内容变化后刷新各级粘贴命令的可用状态
-            ModelClipboard.Changed += (_, __) =>
+            clipboardChangedHandler = (_, __) =>
             {
                 PasteNetworkCommand.NotifyCanExecuteChanged();
                 foreach (var n in NetworkList.ToArray())
@@ -301,6 +325,17 @@ namespace 通用模拟器
                     foreach (var s in n.StationList.ToArray()) s.NotifyPasteCommandsChanged();
                 }
             };
+
+            LoadSetting();//加载配置
+            EnsureIds();
+            RefreshStationTargets();
+            // 规则按稳定 ID 解析目标从站（运行期对象不入配置）
+            RuleRuntime.ResolveSlave = (networkId, stationId) => FindStationByGuid(networkId, stationId)?.Slave;
+            // BindingList 增删项不会触发 Count 相关绑定刷新，这里手动通知
+            NetworkList.ListChanged += networkListChangedHandler;
+            NetworkConfigModel.StationsChanged += stationsChangedHandler;
+            // 剪贴板内容变化后刷新各级粘贴命令的可用状态
+            ModelClipboard.Changed += clipboardChangedHandler;
 
             // 状态栏时钟：每秒刷新（DispatcherTimer 在 UI 线程触发，可直接改绑定源）
             clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -385,15 +420,30 @@ namespace 通用模拟器
         void Start()
         {
             if (cts is not null) return;
-            AppLogger.Info($"启动所有网络（共 {NetworkList.Count} 个）", nameof(Start));
-
-            // 启动前校验配置，避免运行期才发现端口/站号冲突
+            // 启动前校验配置：UI 路径弹窗提示，MCP 走 TryStartForMcp 返回错误信息
             var error = ValidateConfiguration();
             if (error is not null)
             {
                 MessageBox.Show(error, "配置有误", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+            StartCore();
+        }
+
+        /// <summary>MCP start_all 使用：不弹模态框，校验失败返回错误文本，成功返回 null。</summary>
+        internal string? TryStartForMcp()
+        {
+            if (cts is not null) return "当前已在运行";
+            var error = ValidateConfiguration();
+            if (error is not null) return error;
+            StartCore();
+            return null;
+        }
+
+        void StartCore()
+        {
+            if (cts is not null) return;
+            AppLogger.Info($"启动所有网络（共 {NetworkList.Count} 个）", nameof(Start));
 
             cts = new();
             var token = cts.Token;
@@ -422,6 +472,13 @@ namespace 通用模拟器
             DuplicateNetworkCommand.NotifyCanExecuteChanged();
             MoveNetworkUpCommand.NotifyCanExecuteChanged();
             MoveNetworkDownCommand.NotifyCanExecuteChanged();
+            PasteNetworkCommand.NotifyCanExecuteChanged();
+            // 站点/规则的粘贴可用状态取决于 CanEdit，启停后同步刷新
+            foreach (var n in NetworkList.ToArray())
+            {
+                n.NotifyPasteCommandsChanged();
+                foreach (var s in n.StationList.ToArray()) s.NotifyPasteCommandsChanged();
+            }
         }
 
         /// <summary>校验站号与端口/串口冲突，返回首个错误信息（null 表示无问题）</summary>
@@ -501,7 +558,7 @@ namespace 通用模拟器
         } 
 
         const string fileName = "通用模拟器Setting.json";
-        // 配置放在 %LOCALAPPDATA%\Modbus从站模拟器 下：
+        // 配置放在 我的文档\Modbus从站模拟器 下（与 McpSettings.json 同目录）：
         // 安装到 C:\Program Files 后程序目录不可写，普通权限下会静默丢失配置
         static readonly string AppDataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Modbus从站模拟器");
@@ -520,6 +577,7 @@ namespace 通用模拟器
             catch (Exception ex)
             {
                 AppLogger.Exception("保存配置失败", ex);
+                throw new IOException($"保存配置失败：{ex.Message}", ex);
             }
         }
 
@@ -558,17 +616,26 @@ namespace 通用模拟器
         /// <summary>旧配置补齐稳定 ID，保证规则跨网络引用可用</summary>
         void EnsureIds() => EnsureIds(NetworkList);
 
-        /// <summary>对指定网络列表补齐稳定 ID（导入时先处理新列表，避免污染当前配置）</summary>
+        /// <summary>供 MCP import_config 使用：替换配置前统一补齐/去重所有层级 Id。</summary>
+        internal void EnsureImportedIds(IEnumerable<NetworkConfigModel> list) => EnsureIds(list);
+
+        /// <summary>
+        /// 对指定网络列表补齐并去重稳定 ID（导入时先处理新列表，避免污染当前配置）。
+        /// 重复 Id 会让按 GUID 的查找命中错误对象，必须重新生成。
+        /// </summary>
         void EnsureIds(IEnumerable<NetworkConfigModel> list)
         {
+            var networkIds = new HashSet<Guid>();
+            var stationIds = new HashSet<Guid>();
+            var rulerIds = new HashSet<Guid>();
             foreach (var network in list)
             {
-                if (network.Id == Guid.Empty) network.Id = Guid.NewGuid();
+                if (network.Id == Guid.Empty || !networkIds.Add(network.Id)) network.Id = Guid.NewGuid();
                 foreach (var station in network.StationList)
                 {
-                    if (station.Id == Guid.Empty) station.Id = Guid.NewGuid();
+                    if (station.Id == Guid.Empty || !stationIds.Add(station.Id)) station.Id = Guid.NewGuid();
                     foreach (var ruler in station.RulerList)
-                        if (ruler.Id == Guid.Empty) ruler.Id = Guid.NewGuid();
+                        if (ruler.Id == Guid.Empty || !rulerIds.Add(ruler.Id)) ruler.Id = Guid.NewGuid();
                 }
             }
         }

@@ -58,11 +58,18 @@ namespace 通用模拟器
         static readonly string SettingsDir = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Modbus从站模拟器");
         static readonly string SettingsFilePath = System.IO.Path.Combine(SettingsDir, "McpSettings.json");
+        static readonly string LegacySettingsFilePath = System.IO.Path.Combine(AppContext.BaseDirectory, "McpSettings.json");
 
         public static McpSettings Load()
         {
             try
             {
+                // 旧版本放在程序目录的设置迁移到统一目录，避免升级后“设置丢失”
+                if (!File.Exists(SettingsFilePath) && File.Exists(LegacySettingsFilePath))
+                {
+                    Directory.CreateDirectory(SettingsDir);
+                    File.Copy(LegacySettingsFilePath, SettingsFilePath, overwrite: true);
+                }
                 if (!File.Exists(SettingsFilePath)) return new McpSettings();
                 var settings = JsonConvert.DeserializeObject<McpSettings>(File.ReadAllText(SettingsFilePath));
                 return settings ?? new McpSettings();

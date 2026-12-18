@@ -102,10 +102,18 @@ namespace 通用模拟器
         protected override void OnClosing(CancelEventArgs e)
         {
             base.OnClosing(e);
+            if (e.Cancel) return;
             if (DataContext is MainWindowViewModel vm)
             {
-                vm.Dispose();      // 先停止并释放网络资源
-                vm.SaveSetting();  // 再保存配置（此时 CanEdit 已恢复）
+                try { vm.SaveSetting(); }
+                catch (Exception ex)
+                {
+                    e.Cancel = true;
+                    MessageBox.Show($"保存配置失败，已取消关闭：{ex.Message}", "错误",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+                vm.Dispose();      // 保存成功后再停止并释放网络资源
             }
         }
 

@@ -29,13 +29,28 @@ namespace 通用模拟器
                 foreach (var station in network.StationList)
                 {
                     station.Id = Guid.NewGuid();
-                    foreach (var ruler in station.RulerList) RedirectRulerTarget(ruler);
+                    foreach (var ruler in station.RulerList)
+                    {
+                        // 规则 Id 是持久化字段且不随网络/站点 Id 变化：副本必须重新生成，
+                        // 否则 MCP 按 GUID 定位规则会命中原对象，导出配置也带重复 Id。
+                        ruler.Id = Guid.NewGuid();
+                        RedirectRulerTarget(ruler);
+                    }
                 }
             }
             else if (copy is StationInformationModel station)
             {
                 station.Id = Guid.NewGuid();
-                foreach (var ruler in station.RulerList) RedirectRulerTarget(ruler);
+                foreach (var ruler in station.RulerList)
+                {
+                    ruler.Id = Guid.NewGuid();
+                    RedirectRulerTarget(ruler);
+                }
+            }
+            else if (copy is RulerModel ruler)
+            {
+                // 规则原地复制（DuplicateRuler）也需唯一 Id
+                ruler.Id = Guid.NewGuid();
             }
 
             return copy;

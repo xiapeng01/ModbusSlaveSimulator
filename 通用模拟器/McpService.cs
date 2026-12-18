@@ -26,6 +26,7 @@ namespace 通用模拟器
         readonly ILoggerFactory logger = NullLoggerFactory.Instance;
         // 工具执行串行化 + 低优先级：避免大量 MCP 请求把 UI 调度队列塞满导致界面卡顿
         readonly SemaphoreSlim toolGate = new(1, 1);
+        readonly object lifecycleLock = new(); // Start/Stop/Fail 互斥，避免并发改生命周期字段
         CancellationTokenSource? cts;
         HttpListener? listener;
         Task? serverTask;
@@ -48,7 +49,15 @@ namespace 通用模拟器
 
         public void Start(McpSettings newSettings)
         {
+            lock (lifecycleLock) StartCore(newSettings);
+        }
+
+        /// <summary>必须在 lifecycleLock 内调用。</summary>
+        void StartCore(McpSettings newSettings)
+        {
             if (running) return;
+            // 上次异常退出可能残留监听/令牌；先完整清理，避免占着端口无法重启
+            if (cts is not null || listener is not null) StopCore();
             settings = newSettings.Clone();
             ValidateSettings(settings);
 
@@ -104,7 +113,13 @@ namespace 通用模拟器
 
         public void Stop()
         {
-            if (!running && cts is null) return;
+            lock (lifecycleLock) StopCore();
+        }
+
+        /// <summary>必须在 lifecycleLock 内调用：非阻塞清理监听/令牌/任务。</summary>
+        void StopCore()
+        {
+            if (!running && cts is null && listener is null) return;
             running = false;
             // 只做非阻塞的取消与关闭；不在调用线程（可能是 UI 线程）上 Wait 后台任务，
             // 否则等待超时（最多 4 秒）会直接表现为界面卡顿。
@@ -142,8 +157,9 @@ namespace 通用模拟器
         void Fail(string message, Exception ex)
         {
             lastError = $"{message}：{ex.Message}";
-            running = false;
             AppLogger.Exception(message, ex, nameof(McpService));
+            // 异常后完整清理，否则 running=false 但监听/令牌仍在，导致无法重启且端口泄漏
+            lock (lifecycleLock) StopCore();
         }
 
         static void ValidateSettings(McpSettings s)
@@ -269,8 +285,19 @@ namespace 通用模拟器
             await toolGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var json = await uiDispatcher.InvokeAsync(
-                    () => tool.Execute(vm, args), DispatcherPriority.Background).Task.ConfigureAwait(false);
+                string json;
+                if (tool.ExecuteAsync is not null)
+                {
+                    // 异步工具：在 UI 线程启动，等待其 Task 完成后再取结果（如 stop_all 等网络退出）
+                    var pending = await uiDispatcher.InvokeAsync(
+                        () => tool.ExecuteAsync(vm, args), DispatcherPriority.Background).Task.ConfigureAwait(false);
+                    json = await pending.ConfigureAwait(false);
+                }
+                else
+                {
+                    json = await uiDispatcher.InvokeAsync(
+                        () => tool.Execute(vm, args), DispatcherPriority.Background).Task.ConfigureAwait(false);
+                }
                 return Ok(json);
             }
             catch (Exception ex)
@@ -295,7 +322,7 @@ namespace 通用模拟器
         public void Dispose()
         {
             Stop();
-            cts?.Dispose();
+            toolGate.Dispose();
         }
     }
 }
