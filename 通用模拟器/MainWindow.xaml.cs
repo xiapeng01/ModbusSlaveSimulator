@@ -146,6 +146,17 @@ namespace 通用模拟器
 
         }
 
+        private void McpSettings_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is not MainWindowViewModel vm) return;
+            var window = new McpSettingsWindow(vm)
+            {
+                Owner = this,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+            window.ShowDialog();
+        }
+
         // 串口下拉展开时重新枚举，支持运行期热插拔。
         // 延迟到 Dispatcher 空闲时执行，避免下拉展开事件里 WPF 正在枚举 ItemsSource 时集合被修改
         private void PortName_DropDownOpened(object sender, EventArgs e)

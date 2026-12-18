@@ -1340,6 +1340,32 @@
                         <Border Width="1" Height="18" Background="{StaticResource BorderBrush}" Margin="16,0"/>
                         <TextBlock Text="{Binding NetworkList.Count, StringFormat='网络数：{0}'}"
                                    Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" VerticalAlignment="Center"/>
+
+                        <!-- MCP Server 开关与设置 -->
+                        <Border Width="1" Height="18" Background="{StaticResource BorderBrush}" Margin="16,0"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                            <Button Style="{StaticResource ModernButton}" Height="28" Padding="10,0" FontSize="11.5"
+                                    Command="{Binding ToggleMcpCommand}" ToolTip="{Binding McpStatusText}">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center">
+                                        <Ellipse.Style>
+                                            <Style TargetType="Ellipse">
+                                                <Setter Property="Fill" Value="{StaticResource TextTertiaryBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsMcpRunning}" Value="True">
+                                                        <Setter Property="Fill" Value="{StaticResource SuccessBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Ellipse.Style>
+                                    </Ellipse>
+                                    <TextBlock Text="MCP" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource IconButton}" Content="⚙" ToolTip="MCP 服务设置"
+                                    Margin="4,0,0,0" Click="McpSettings_Click"/>
+                        </StackPanel>
                         <TextBlock Text="{Binding ElementName=lvNetwork, Path=SelectedItem.LastError}"
                                    FontSize="12" VerticalAlignment="Center" Margin="16,0,0,0" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding ElementName=lvNetwork, Path=SelectedItem.LastError}">

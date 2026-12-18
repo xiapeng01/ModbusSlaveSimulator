@@ -8,6 +8,7 @@
 - 站点列表以 `站号 (名称)` 显示（如 `1 (站点1)`），改站号或名称时即时刷新
 - 详情区按分组框 / 可折叠分区组织，规则参数分段展开，运行期可选中查看但不可编辑
 - 配置自动保存到 `%LOCALAPPDATA%\Modbus从站模拟器\Setting.json`，支持导入 / 导出
+- 内置 **MCP Server**：第三方大模型可通过 Streamable HTTP（或 stdio）查询/配置本应用；带开关、访问级别、工具分组与可选令牌，运行中自动禁止改配置
 - 无真实 PLC / 仪表时，用它冒充从站，验证主站的采集逻辑、字节序与地址映射
 
 详细的功能说明、数据模型、运行机制见 **[docs/通用模拟器.md](docs/通用模拟器.md)**。
@@ -63,6 +64,44 @@ makensis /DAPP_VERSION=1.0.0.0 /DPUBLISH_DIR="$PWD\publish-selfcontained" /DOUTF
 
 ---
 
+## MCP Server（供大模型调用）
+
+应用内置 MCP Server，第三方大模型 / Agent 可通过标准 MCP 协议读取与操作本应用。基于官方 `ModelContextProtocol` SDK 的 Streamable HTTP 传输自托管（`HttpListener`，不额外引入 ASP.NET Core 运行时依赖），也可用 stdio 作为子进程接入。
+
+**开启与配置**：点底部状态栏 **MCP** 按钮直接开关；点旁边的 **⚙** 打开「MCP 服务设置」，可配置：
+
+| 项 | 说明 |
+| --- | --- |
+| 启用 | 总开关，启动时按保存的设置自启 |
+| 传输方式 | `Streamable HTTP`（默认，推荐）或 `stdio`（子进程） |
+| 监听地址 / 端口 / 路径 | 默认 `127.0.0.1:3000/mcp`；改 `0.0.0.0` 会监听所有网卡，请务必设令牌 |
+| 访问令牌 | 非空时客户端需带 `Authorization: Bearer <令牌>` |
+| 访问级别 | 只读 / 读写（运行中写自动禁用）/ 完全（运行中也可写，不推荐） |
+| 工具分组 | 读取、配置写入、启停控制、寄存器写入、日志，可分别勾选 |
+
+设置单独保存在 `文档\Modbus从站模拟器\McpSettings.json`，不随 `.lsts` 配置导出，避免泄露令牌。
+
+**客户端配置示例**（Streamable HTTP）：
+
+```json
+{
+  "mcpServers": {
+    "通用模拟器": { "url": "http://127.0.0.1:3000/mcp/" }
+  }
+}
+```
+
+**可用工具**（共 24 个，按分组授权）：
+- 读取：`get_status`、`list_networks`、`get_network`、`list_stations`、`get_station`、`list_rules`、`export_config`
+- 启停：`start_all`、`stop_all`
+- 寄存器写入：`write_register`（等价于手动写入窗口）
+- 日志：`get_logs`、`clear_logs`
+- 配置写入：`set_config_name`、`add_network`、`update_network`、`remove_network`、`add_station`、`update_station`、`remove_station`、`add_rule`、`update_rule`、`remove_rule`、`import_config`、`save_config`
+
+**运行安全**：应用运行时，读写级别下所有配置写入类工具会返回错误「运行中禁止修改配置，请先停止」，读取、日志与寄存器写入仍可用；所有工具调用都切回 UI 线程执行，避免与后台监听/界面集合竞争。参数/网络 GUID 等以稳定标识定位，规则也带公开 GUID。
+
+---
+
 ## 自动发布
 
 推送到 `main` / `master` 会自动触发 `.github/workflows/release.yml`：分别发布「不含运行时」与「自带运行时 win-x64」两个版本 → 读取程序集版本号 → 各用一个 NSIS 安装包打包 → 两个安装包一起上传构件并创建 GitHub Release（标签 `v<版本>`）。
@@ -73,6 +112,7 @@ makensis /DAPP_VERSION=1.0.0.0 /DPUBLISH_DIR="$PWD\publish-selfcontained" /DOUTF
 
 ### 2026-12-14
 
+- 新增 MCP Server：第三方大模型可通过 Streamable HTTP / stdio 访问应用（24 个工具，覆盖网络/站点/规则读写、启停、寄存器写入、日志）；带状态栏开关与独立设置窗口（地址/端口/路径/令牌/访问级别/工具分组），配置单独存 `McpSettings.json`；运行中禁止改配置、工具调用统一切回 UI 线程。
 - 从站列表支持拖拽：在本网络内拖动可排序（多选整组移动，按落点在目标项前/后插入）；多选后拖到左侧网络列表的某个网络上视为**移动到该网络**（站点对象及规则整体保留，站号冲突自动分配空闲号，跨网络规则引用同步更新网络 Guid）。仅在停止状态可用。
 - 规则列表同样支持拖拽：在本从站内拖动可排序（多选整组移动）；多选后拖到左侧从站列表的某个从站上视为**移动到该从站**（规则对象与参数整体保留，规则对其它从站的 Guid 引用不受影响）。两处拖拽均支持多选、均仅在停止状态可用。
 - 自动发布同时生成两个安装包：`Setup.exe`（不含运行时，约 2 MB，需 .NET 10）与 `Setup-SelfContained.exe`（自带 win-x64 运行时，约 140 MB），一起上传到同一次 Release。

@@ -23,6 +23,13 @@ namespace 通用模拟器
         [ObservableProperty] string configName = DefaultConfigName;
         /// <summary>状态栏显示的当前时间，由 DispatcherTimer 每秒刷新</summary>
         [ObservableProperty] string currentTimeText = DateTime.Now.ToString(TimeFormat);
+
+        // ===== MCP Server =====
+        [JsonIgnore] public McpService? McpService { get; private set; }
+        [ObservableProperty][JsonIgnore] bool isMcpRunning;
+        /// <summary>状态栏 MCP 按钮的提示文本（含端点/错误）。</summary>
+        [ObservableProperty][JsonIgnore] string mcpStatusText = "MCP 服务：已关闭";
+
         public bool IsRunning => cts is not null;
         public bool IsStopped => cts is null;
 
@@ -33,6 +40,34 @@ namespace 通用模拟器
             {
                 OnPropertyChanged(nameof(IsStopped));
             }
+        }
+
+        /// <summary>状态栏 MCP 开关：按当前设置启动/停止服务。</summary>
+        [RelayCommand]
+        void ToggleMcp()
+        {
+            var service = McpService;
+            if (service is null) return;
+            if (service.IsRunning)
+            {
+                service.Stop();
+            }
+            else
+            {
+                var settings = McpSettings.Load();
+                try
+                {
+                    service.Start(settings);
+                    settings.Enabled = true;
+                    settings.Save();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(ex.Message, "MCP 启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                    AppLogger.Exception("MCP Server 启动失败", ex, nameof(ToggleMcp));
+                }
+            }
+            UpdateMcpStatus();
         }
 
         [RelayCommand(CanExecute = nameof(IsStopped))]
@@ -228,6 +263,7 @@ namespace 通用模拟器
         {
             clockTimer.Stop();
             tickRefreshTimer.Stop();
+            McpService?.Dispose();
             var source = cts;
             cts = null;
             if (source is null) return;
@@ -274,7 +310,40 @@ namespace 通用模拟器
             // Tick 显示低频批量刷新：仅在运行时启用，停止时数据不变无需刷新
             tickRefreshTimer = new DispatcherTimer { Interval = TickRefreshInterval };
             tickRefreshTimer.Tick += (_, __) => RefreshTickDisplay();
+
+            // MCP Server：按持久化设置自启动（失败只记日志，不影响主程序）
+            McpService = new McpService(this);
+            var mcpSettings = McpSettings.Load();
+            if (mcpSettings.Enabled)
+            {
+                try
+                {
+                    McpService.Start(mcpSettings);
+                    IsMcpRunning = true;
+                    UpdateMcpStatus();
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Exception("MCP Server 自启动失败", ex, nameof(MainWindowViewModel));
+                    UpdateMcpStatus();
+                }
+            }
         }
+
+        void UpdateMcpStatus()
+        {
+            var service = McpService;
+            if (service is null) return;
+            IsMcpRunning = service.IsRunning;
+            McpStatusText = service.IsRunning
+                ? $"MCP 服务：运行中\n{service.Settings.Transport}  {service.Endpoint}\n访问级别：{service.Settings.AccessLevel}"
+                : string.IsNullOrWhiteSpace(service.LastError)
+                    ? "MCP 服务：已关闭（点击开启）"
+                    : $"MCP 服务：已停止\n{service.LastError}";
+        }
+
+        /// <summary>供设置窗口在保存后刷新状态栏显示。</summary>
+        public void RefreshMcpStatus() => UpdateMcpStatus();
 
         /// <summary>按公开 GUID 查找站点对象；不依赖运行期才创建的 Slave，故可用于启动前校验</summary>
         StationInformationModel? FindStationByGuid(Guid networkId, Guid stationId)
@@ -498,6 +567,8 @@ namespace 通用模拟器
                 foreach (var station in network.StationList)
                 {
                     if (station.Id == Guid.Empty) station.Id = Guid.NewGuid();
+                    foreach (var ruler in station.RulerList)
+                        if (ruler.Id == Guid.Empty) ruler.Id = Guid.NewGuid();
                 }
             }
         }

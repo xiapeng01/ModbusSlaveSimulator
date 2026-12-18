@@ -790,6 +790,9 @@ namespace 通用模拟器
 
     public partial class RulerModel:ObservableObject
     {
+        /// <summary>公开 GUID：供 MCP 按稳定标识定位规则（新旧配置缺省时由 EnsureIds 补齐）。</summary>
+        [ObservableProperty] Guid id = Guid.NewGuid();
+
         //静态缓存：下拉选项只读，避免 UI 每次重求值都 Clone 枚举数组
         static readonly EnumRegisterType[] registerTypeValues = Enum.GetValues<EnumRegisterType>();
         static readonly EnumDataType[] dataTypeValues = Enum.GetValues<EnumDataType>();
