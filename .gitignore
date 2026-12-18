@@ -366,6 +366,15 @@ FodyWeavers.xsd
 installer/LICENSE.txt
 *-Setup.exe
 
+# CI / 本地构建的发布产物（.github/workflows/release.yml 生成的资产）
+publish-framework-dependent/
+publish-self-contained/
+Setup-FD.exe
+Setup-SC.exe
+Portable-FD.zip
+Portable-SC.zip
+SHA256SUMS.txt
+
 # 编辑器 / 系统杂项
 .vscode/
 .idea/
