@@ -11,6 +11,9 @@ namespace 通用模拟器
     /// </summary>
     public partial class App : Application
     {
+        /// <summary>是否以升级助手模式启动</summary>
+        bool helperMode;
+
         public App()
         {
             // UI 线程未处理异常
@@ -29,13 +32,31 @@ namespace 通用模拟器
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+
+            // 升级助手模式：便携部署下由本进程的一个副本完成「覆盖程序目录 → 拉起新版本」。
+            // 不弹界面，完成后直接退出。
+            if (UpdateHelper.IsHelperMode(e.Args))
+            {
+                helperMode = true;
+                if (!UpdateHelper.TryGetArgs(e.Args, out var staging, out var target, out var mainPid, out var noLaunch))
+                {
+                    AppLogger.Error("升级助手：参数无效", nameof(App));
+                    Shutdown(2);
+                    return;
+                }
+                Shutdown(UpdateHelper.Run(staging, target, mainPid, noLaunch));
+                return;
+            }
+
             ShutdownMode = ShutdownMode.OnMainWindowClose;
             AppLogger.Info($"应用启动，日志文件：{AppLogger.CurrentLogFile}", "App.OnStartup");
         }
 
         protected override void OnExit(ExitEventArgs e)
         {
-            AppLogger.Info("应用退出", "App.OnExit");
+            // 升级助手进程不写常规退出日志，避免与主程序的日志混在一起造成误读
+            if (!helperMode)
+                AppLogger.Info("应用退出", "App.OnExit");
             AppLogger.Shutdown();
             base.OnExit(e);
         }

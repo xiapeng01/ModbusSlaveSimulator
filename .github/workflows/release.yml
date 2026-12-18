@@ -146,10 +146,34 @@ jobs:
           New-Installer $env:PUBLISH_DIR_FD $setupFd "FD"
           New-Installer $env:PUBLISH_DIR_SC $setupSc "SC"
 
+          # 便携 ZIP：解压即用，不写注册表、不需要管理员权限。
+          # 便携部署下客户端可自行解压覆盖程序目录完成升级，从而免掉 UAC 提权。
+          function New-PortableZip([string]$publishDir, [string]$outFile) {
+            # Compress-Archive 会把中文名按系统代码页处理，可能出现乱码；
+            # 这里直接调用 ZipFile，文件名以 UTF-8 写入条目，兼容性更好
+            # PowerShell 7 默认就能解析该类型；5.1 需要显式加载程序集。
+            # 反过来在 7 里对 .NET Framework 兼容程序集直接 Add-Type 会失败，
+            # 因此先判断类型是否存在，再决定要不要加载。
+            if (-not ('System.IO.Compression.ZipFile' -as [type])) {
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+            }
+            if (Test-Path $outFile) { Remove-Item $outFile -Force }
+            [IO.Compression.ZipFile]::CreateFromDirectory(
+              (Resolve-Path $publishDir).Path,
+              $outFile,
+              [IO.Compression.CompressionLevel]::Optimal,
+              $false)   # 不包含顶层目录，解压后直接就是程序文件
+            Write-Host "便携包 $(Split-Path $outFile -Leaf)：$((Get-Item $outFile).Length / 1MB) MB"
+          }
+          $zipFd = Join-Path $root "Portable-FD.zip"
+          $zipSc = Join-Path $root "Portable-SC.zip"
+          New-PortableZip $env:PUBLISH_DIR_FD $zipFd
+          New-PortableZip $env:PUBLISH_DIR_SC $zipSc
+
           # 校验和：客户端下载后比对，防止传输损坏或被中间人替换
           $sums = Join-Path $root "SHA256SUMS.txt"
           $lines = @()
-          foreach ($f in @($setupFd, $setupSc)) {
+          foreach ($f in @($setupFd, $setupSc, $zipFd, $zipSc)) {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
             $lines += "$hash  $(Split-Path $f -Leaf)"
           }
@@ -157,6 +181,8 @@ jobs:
 
           "setup_fd=$setupFd" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "setup_sc=$setupSc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_fd=$zipFd" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_sc=$zipSc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "sums=$sums" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 上传安装包构件
@@ -166,6 +192,8 @@ jobs:
           path: |
             ${{ steps.setup.outputs.setup_fd }}
             ${{ steps.setup.outputs.setup_sc }}
+            ${{ steps.setup.outputs.zip_fd }}
+            ${{ steps.setup.outputs.zip_sc }}
             ${{ steps.setup.outputs.sums }}
 
       - name: 创建 GitHub Release 并上传安装包
@@ -176,6 +204,8 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
           SETUP_FD: ${{ steps.setup.outputs.setup_fd }}
           SETUP_SC: ${{ steps.setup.outputs.setup_sc }}
+          ZIP_FD: ${{ steps.setup.outputs.zip_fd }}
+          ZIP_SC: ${{ steps.setup.outputs.zip_sc }}
           SUMS: ${{ steps.setup.outputs.sums }}
         run: |
           $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -183,7 +213,7 @@ jobs:
           # 同一秒内的再次推送会导致标签冲突，此时追加运行号保证唯一
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { $tag = "$tag.$env:GITHUB_RUN_NUMBER" }
-          gh release create $tag $env:SETUP_FD $env:SETUP_SC $env:SUMS `
+          gh release create $tag $env:SETUP_FD $env:SETUP_SC $env:ZIP_FD $env:ZIP_SC $env:SUMS `
             --title "$env:APP_NAME v$env:VERSION" `
             --generate-notes `
             --target $env:GITHUB_SHA

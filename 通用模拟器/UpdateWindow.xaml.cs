@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -31,11 +32,19 @@ namespace 通用模拟器
             };
             cmbKind.SelectedValue = info.SelfContained;
 
-            // 未通过安装包安装（源码运行/便携运行）时无法自动替换程序文件
-            if (!UpdateService.IsInstalled)
+            // 既不是安装态，程序目录也不可写：无法自动替换程序文件
+            var method = UpdateService.CurrentUpgradeMethod;
+            if (method == UpdateService.UpgradeMethod.Portable)
             {
-                txtWarn.Text = "当前不是通过安装包运行的（未找到安装信息），无法自动升级。" +
-                               "将为你打开发布页面，请手动下载安装包。";
+                // 便携部署：解压覆盖自己的程序目录即可完成升级，不需要管理员权限
+                txtAssetTitle.Text = "便携包";
+                txtWarn.Text = "便携部署：将下载便携包并覆盖当前程序目录，无需管理员权限。";
+                txtWarn.Visibility = Visibility.Visible;
+            }
+            else if (method == UpdateService.UpgradeMethod.None)
+            {
+                txtWarn.Text = "当前程序目录不可写，无法自动替换程序文件。" +
+                               "将为你打开发布页面，请手动下载。";
                 txtWarn.Visibility = Visibility.Visible;
                 btnUpgrade.Content = "打开发布页面";
             }
@@ -79,14 +88,18 @@ namespace 通用模拟器
                 line = System.Text.RegularExpressions.Regex.Replace(line, @"\[([^\]]*)\]\([^)]*\)", "$1");
                 lines[i] = line;
             }
-            return string.Join("\n", lines).Trim();
+            var joined = string.Join("\n", lines).Trim();
+            // 去掉连续空行：发布说明可能来自 HTML 转换，空白行会撑出大片留白
+            joined = System.Text.RegularExpressions.Regex.Replace(joined, @"\n{3,}", "\n\n");
+            return joined;
         }
 
         void RefreshMeta()
         {
             var parts = new System.Collections.Generic.List<string>();
+            var isZip = info.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
             if (info.AssetSize > 0)
-                parts.Add($"安装包 {info.AssetSize / 1024.0 / 1024.0:0.0} MB");
+                parts.Add($"{(isZip ? "便携包" : "安装包")} {info.AssetSize / 1024.0 / 1024.0:0.0} MB");
             if (info.AssetName.Length > 0)
                 parts.Add(info.AssetName);
             parts.Add(info.Sha256 is null ? "无可用校验和" : "已提供 SHA-256 校验");
@@ -99,8 +112,9 @@ namespace 通用模拟器
             if (selfContained == info.SelfContained) return;
             try
             {
-                txtStatus.Text = "正在切换安装包…";
-                var resolved = await UpdateService.ResolveAsync(info.Tag, info.Version, selfContained, default);
+                txtStatus.Text = "正在切换下载内容…";
+                // 只换资产信息，不重新拉发布说明（说明与资产类型无关）
+                var resolved = await UpdateService.ResolveVariantAsync(info, selfContained, default);
                 info = resolved;
                 RefreshMeta();
                 RefreshNotes();
@@ -108,7 +122,7 @@ namespace 通用模拟器
             }
             catch (Exception ex)
             {
-                txtStatus.Text = $"切换安装包失败：{ex.Message}";
+                txtStatus.Text = $"切换下载内容失败：{ex.Message}";
             }
         }
 
@@ -140,8 +154,10 @@ namespace 通用模拟器
         {
             if (busy) return;
 
-            // 定位不到安装包或非安装态：只能引导用户手动下载
-            if (info.AssetUrl.Length == 0 || !UpdateService.IsInstalled)
+            var method = UpdateService.CurrentUpgradeMethod;
+
+            // 定位不到资产，或当前环境无法自动升级：只能引导用户手动下载
+            if (info.AssetUrl.Length == 0 || method == UpdateService.UpgradeMethod.None)
             {
                 ReleasePage_Click(sender, e);
                 return;
@@ -155,7 +171,8 @@ namespace 通用模拟器
             barProgress.IsIndeterminate = false;
             barProgress.Value = 0;
             txtStatus.Text = "";
-            txtProgress.Text = "正在下载安装包…";
+            var isZip = info.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+            txtProgress.Text = isZip ? "正在下载便携包…" : "正在下载安装包…";
 
             cts = new CancellationTokenSource();
             try
@@ -163,11 +180,11 @@ namespace 通用模拟器
                 var progress = new Progress<double>(p =>
                 {
                     barProgress.Value = p;
-                    txtProgress.Text = $"正在下载安装包… {p * 100:0}%";
+                    txtProgress.Text = $"{(isZip ? "正在下载便携包…" : "正在下载安装包…")} {p * 100:0}%";
                 });
                 var path = await UpdateService.DownloadAsync(info, progress, cts.Token);
 
-                txtProgress.Text = "正在校验安装包…";
+                txtProgress.Text = "正在校验…";
                 // 去掉“来自互联网”标记，否则运行安装包会弹 SmartScreen 拦截
                 UpdateService.UnblockFile(path);
 
@@ -176,8 +193,8 @@ namespace 通用模拟器
                     if (!UpdateService.VerifySha256(path, info.Sha256))
                     {
                         txtProgress.Text = "";
-                        txtStatus.Text = "校验失败：安装包与发布方提供的校验和不符，已中止升级。";
-                        AppLogger.Error("安装包 SHA-256 校验失败，已中止升级", nameof(Upgrade_Click));
+                        txtStatus.Text = "校验失败：下载内容与发布方提供的校验和不符，已中止升级。";
+                        AppLogger.Error("下载内容 SHA-256 校验失败，已中止升级", nameof(Upgrade_Click));
                         ResetButtons();
                         return;
                     }
@@ -187,16 +204,43 @@ namespace 通用模拟器
                     txtStatus.Text = "未取得校验和，已跳过完整性校验。";
                 }
 
-                txtProgress.Text = "正在启动安装程序，请在系统弹窗中允许…";
-                // 安装程序会等待本进程退出后替换文件并自动启动新版本
-                UpdateService.LaunchInstaller(path);
-                Close();
-                await vm.PrepareForUpgradeAndExitAsync();
+                if (method == UpdateService.UpgradeMethod.Portable)
+                {
+                    // 便携部署：解压到暂存目录，再由升级助手覆盖程序目录（无需管理员权限）
+                    txtProgress.Text = "正在解压…";
+                    var staging = Path.Combine(Path.GetTempPath(), "Modbus从站模拟器", "update",
+                        info.Version.ToString(), "staging");
+                    if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+                    UpdateService.ExtractZip(path, staging);
+
+                    txtProgress.Text = "正在准备重启，请在系统弹窗中允许…";
+                    // 助手会等待本进程退出后再覆盖文件并拉起新版本
+                    UpdateService.LaunchUpdateHelper(staging, UpdateService.AppDirectory);
+                    Close();
+                    await vm.PrepareForUpgradeAndExitAsync();
+                }
+                else
+                {
+                    // 安装态：静默安装，需要管理员权限，会弹一次 UAC
+                    txtProgress.Text = "正在启动安装程序，请在系统弹窗中允许…";
+                    // 安装程序会等待本进程退出后替换文件并自动启动新版本
+                    UpdateService.LaunchInstaller(path);
+                    Close();
+                    await vm.PrepareForUpgradeAndExitAsync();
+                }
             }
             catch (OperationCanceledException)
             {
                 txtProgress.Text = "";
                 txtStatus.Text = "已取消下载。";
+                ResetButtons();
+            }
+            catch (UpdatePermissionException ex)
+            {
+                // 权限不足（UAC 被拒 / 被安全软件拦截）：给出可操作的提示
+                txtProgress.Text = "";
+                txtStatus.Text = ex.Message;
+                AppLogger.Error($"升级失败：{ex.Message}", nameof(Upgrade_Click));
                 ResetButtons();
             }
             catch (Exception ex)

@@ -86,8 +86,8 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 安装包 -->
-                    <TextBlock Text="安装包" Style="{StaticResource SectionTitle}" Margin="2,18,0,8"/>
+                    <!-- 下载内容（安装包 / 便携包） -->
+                    <TextBlock x:Name="txtAssetTitle" Text="安装包" Style="{StaticResource SectionTitle}" Margin="2,18,0,8"/>
                     <Border Style="{StaticResource Card}" Padding="14">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal">

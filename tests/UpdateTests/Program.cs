@@ -20,9 +20,22 @@ static class Program
     static readonly List<string> failures = new();
 
     [STAThread]
-    static async Task<int> Main()
+    static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+
+        // 子进程模式：把本程序当作「升级助手」或「占位进程」运行
+        if (args.Length > 0)
+        {
+            switch (args[0])
+            {
+                case "--apply-update":
+                    return RunAsHelper(args);
+                case "--hold":
+                    return RunAsHolder(args);
+            }
+        }
+
         try
         {
             await Run("update_check_finds_release", UpdateCheckFindsRelease);
@@ -30,6 +43,12 @@ static class Program
             await Run("update_version_compare", UpdateVersionCompare);
             await Run("update_settings_roundtrip", UpdateSettingsRoundTrip);
             await Run("update_tag_normalization", UpdateTagNormalization);
+            await Run("update_sums_as_existence_proof", UpdateSumsAsExistenceProof);
+            await Run("update_release_notes_source", UpdateReleaseNotesSource);
+            await Run("update_variant_switch", UpdateVariantSwitch);
+            await Run("update_zip_upgrade_chain", UpdateZipUpgradeChain);
+            await Run("update_helper_upgrade_chain", UpdateHelperUpgradeChain);
+            await Run("update_asset_selection_by_deployment", UpdateAssetSelectionByDeployment);
         }
         catch (Exception ex)
         {
@@ -40,6 +59,37 @@ static class Program
         Console.WriteLine($"通过 {passed} 项，失败 {failed} 项");
         foreach (var f in failures) Console.WriteLine("  FAIL " + f);
         return failed == 0 ? 0 : 1;
+    }
+
+    // ---------- 子进程模式 ----------
+
+    /// <summary>
+    /// 以升级助手模式运行：调用的是应用里同一份 UpdateHelper 代码，
+    /// 验证的是真实的等待/覆盖/退出码逻辑。
+    /// </summary>
+    static int RunAsHelper(string[] args)
+    {
+        if (!UpdateHelper.TryGetArgs(args, out var staging, out var target, out var pid, out var noLaunch))
+        {
+            Console.Error.WriteLine("升级助手参数无效");
+            return 2;
+        }
+        return UpdateHelper.Run(staging, target, pid, noLaunch);
+    }
+
+    /// <summary>
+    /// 占位进程：锁住指定文件（别人不能写），到期退出。
+    /// 用来模拟「主程序仍在运行、文件被占用」的真实情形。
+    /// </summary>
+    static int RunAsHolder(string[] args)
+    {
+        if (args.Length < 3) return 2;
+        var file = args[1];
+        var holdMs = int.TryParse(args[2], out var ms) ? ms : 1000;
+        // FileShare.Read：别人可以读，但不能写也不能删——等价于文件被占用
+        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Thread.Sleep(holdMs);
+        return 0;
     }
 
     // ---------- 断言辅助 ----------
@@ -200,8 +250,164 @@ static class Program
         await Task.CompletedTask;
     }
 
-    // ---------- T5 发布标签归一化 ----------
+    // ---------- T6 校验和清单作为资产存在性判据 ----------
 
+    static async Task UpdateSumsAsExistenceProof()
+    {
+        // 清单里列出了资产，就说明资产确实发布过。
+        // 这比 HEAD 探测可靠：HEAD 只是一次探测请求，网络抖动就会误判为「不存在」，
+        // 进而连带丢失校验和、退化成「请手动下载」。
+        var tag = await GetLatestTagViaService();
+        Assert(tag is not null, "取不到最新发布标签");
+
+        var sums = await InvokeStaticAsync("FetchSumsAsync", tag, CancellationToken.None);
+        if (sums is null)
+        {
+            Console.WriteLine("      [诊断] 该发布没有校验和清单（旧版本发布），跳过该项");
+            return;
+        }
+
+        var map = (System.Collections.IDictionary)sums!;
+        Console.WriteLine($"      [诊断] 清单条目数={map.Count}");
+        Assert(map.Count > 0, "校验和清单为空");
+
+        // 清单里必须含两种安装包，且哈希是 64 位十六进制
+        foreach (var name in new[] { "Setup-FD.exe", "Setup-SC.exe" })
+        {
+            var found = map.Contains(name);
+            Console.WriteLine($"      [诊断] 清单含 {name}：{found}");
+            Assert(found, $"校验和清单缺少 {name}");
+            var hash = map[name] as string;
+            Assert(!string.IsNullOrWhiteSpace(hash), $"{name} 的校验和为空");
+            AssertEqual(64, hash!.Length, $"{name} 校验和长度");
+            Assert(hash.All(c => "0123456789abcdef".Contains(c)), $"{name} 校验和含非十六进制字符");
+        }
+    }
+
+    // ---------- T7 发布说明来源 ----------
+
+    static async Task UpdateReleaseNotesSource()
+    {
+        // 发布说明应能取到：优先走 releases.atom（不受 API 配额限制），
+        // 取不到再退回 API。两条路都拿不到才算失败。
+        var tag = await GetLatestTagViaService();
+        Assert(tag is not null, "取不到最新发布标签");
+
+        var notes = (await InvokeStaticAsync("FetchNotesFromAtomAsync", tag, CancellationToken.None)) as string ?? "";
+        Console.WriteLine($"      [诊断] atom 发布说明长度={notes.Length}");
+        if (notes.Length > 0)
+        {
+            // 说明里不该残留 HTML 标签
+            Assert(!notes.Contains('<'), "发布说明中残留 HTML 标签");
+            return;
+        }
+
+        // atom 没取到：确认 API 这条备选路径可用即可
+        var api = await InvokeStaticAsync("QueryReleaseAsync", tag, CancellationToken.None);
+        Assert(api is not null, "atom 与 API 都取不到发布详情");
+    }
+
+    // ---------- T8 安装包类型切换 ----------
+
+    static async Task UpdateVariantSwitch()
+    {
+        // 切换安装包类型（不含运行时 / 自带运行时）应换到对应资产，
+        // 且不丢发布说明
+        var tag = await GetLatestTagViaService();
+        Assert(tag is not null, "取不到最新发布标签");
+        var versionText = tag!.TrimStart('v');
+        Assert(Version.TryParse(versionText, out var version), $"无法解析版本号：{tag}");
+
+        var fd = await InvokeStaticAsync("ResolveAsync", tag, version!, false, CancellationToken.None);
+        Assert(fd is not null, "解析 FD 失败");
+        var fdName = (string)GetProp(fd!, "AssetName")!;
+        AssertEqual("Setup-FD.exe", fdName, "FD 安装包名");
+
+        // 用解析结果切到 SC：只换安装包信息，发布说明应保留
+        var sc = await InvokeStaticAsync("ResolveVariantAsync", fd!, true, CancellationToken.None);
+        Assert(sc is not null, "切换 SC 失败");
+        var scName = (string)GetProp(sc!, "AssetName")!;
+        AssertEqual("Setup-SC.exe", scName, "SC 安装包名");
+        var scUrl = (string)GetProp(sc!, "AssetUrl")!;
+        Assert(scUrl.Contains("Setup-SC.exe"), $"SC 下载地址异常：{scUrl}");
+
+        var fdNotes = (string)GetProp(fd!, "Notes")!;
+        var scNotes = (string)GetProp(sc!, "Notes")!;
+        AssertEqual(fdNotes, scNotes, "切换类型后发布说明应保持不变");
+    }
+
+    // ---------- T9 便携 ZIP 升级链路 ----------
+
+    static async Task UpdateZipUpgradeChain()
+    {
+        // 便携部署靠「解压 → 覆盖程序目录」完成升级，全程不需要管理员权限。
+        // 这是决定 ZIP 方案可用性的关键环节，必须真实跑一遍（含 Zip Slip 防护）。
+        var exit = await ZipProbe.Run();
+        if (exit != 0) Fail("update_zip_upgrade_chain", "便携 ZIP 升级链路验证失败");
+    }
+
+    // ---------- T10 升级助手端到端 ----------
+
+    static async Task UpdateHelperUpgradeChain()
+    {
+        // 覆盖正在运行的程序目录必须靠「退出后由助手接管」来实现。
+        // 这里真实启动一次助手进程，验证等待、重试、覆盖、退出码。
+        var exit = await HelperProbe.Run();
+        if (exit != 0) Fail("update_helper_upgrade_chain", "升级助手端到端验证失败");
+    }
+
+    // ---------- T11 部署方式与资产类型的对应 ----------
+
+    static async Task UpdateAssetSelectionByDeployment()
+    {
+        // 规则：便携部署 → 便携 ZIP（可自行解压覆盖，免 UAC）；安装态 → 安装包。
+        // 这条映射错了，便携用户就会去下载安装包，然后被 UAC 挡住。
+        var enumType = Svc.GetNestedType("UpgradeMethod")!;
+        var method = Svc.GetMethod("PreferredAssetName",
+            BindingFlags.NonPublic | BindingFlags.Static, null,
+            new[] { enumType, typeof(bool) }, null)!;
+
+        string Pick(string methodName, bool selfContained)
+            => (string)method.Invoke(null, new object[] { Enum.Parse(enumType, methodName), selfContained })!;
+
+        AssertEqual("Portable-FD.zip", Pick("Portable", false), "便携部署应选便携包");
+        AssertEqual("Portable-SC.zip", Pick("Portable", true), "便携部署（自带运行时）应选便携包");
+        AssertEqual("Setup-FD.exe", Pick("Installer", false), "安装态应选安装包");
+        AssertEqual("Setup-SC.exe", Pick("Installer", true), "安装态（自带运行时）应选安装包");
+
+        // 当前运行环境若判定为便携部署，实际解析结果也必须落在便携包上
+        var current = Svc.GetProperty("CurrentUpgradeMethod")!.GetValue(null);
+        var currentName = current!.ToString()!;
+        Console.WriteLine($"      [诊断] 当前部署方式={currentName}");
+
+        var tag = await GetLatestTagViaService();
+        Assert(tag is not null, "取不到最新发布标签");
+        var sums = await InvokeStaticAsync("FetchSumsAsync", tag!, CancellationToken.None);
+        var map = sums as System.Collections.IDictionary;
+
+        if (currentName == "Portable")
+        {
+            // 便携包还没发布的版本（首次引入 ZIP 之前）跳过这项
+            var hasZip = map is not null &&
+                (map.Contains("Portable-FD.zip") || map.Contains("Portable-SC.zip"));
+            if (!hasZip)
+            {
+                Console.WriteLine("      [诊断] 该发布尚无便携包（首次引入前），跳过资产解析断言");
+                return;
+            }
+
+            var versionText = tag!.TrimStart('v');
+            Assert(Version.TryParse(versionText, out var version), $"无法解析版本号：{tag}");
+            var info = await InvokeStaticAsync("ResolveAsync", tag, version!, false, CancellationToken.None);
+            Assert(info is not null, "解析结果为空");
+            var name = (string)GetProp(info!, "AssetName")!;
+            Console.WriteLine($"      [诊断] 便携部署解析到的资产={name}");
+            Assert(name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+                $"便携部署应解析到便携包，实际是 {name}");
+        }
+    }
+
+    // ---------- T5 发布标签归一化 ----------
     static async Task UpdateTagNormalization()
     {
         // 标签必须统一成带 v 的形式：下载地址、发布页、API 的 releases/tags/{tag} 都依赖它，
