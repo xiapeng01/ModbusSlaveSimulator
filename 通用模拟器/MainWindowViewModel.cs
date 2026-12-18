@@ -33,6 +33,9 @@ namespace 通用模拟器
         public bool IsRunning => cts is not null;
         public bool IsStopped => cts is null;
 
+        /// <summary>最近一次停止过程中的错误（为空表示停止过程没有异常）；供 MCP stop_all 如实反馈</summary>
+        internal string? LastStopError { get; private set; }
+
         /// <summary>
         /// MCP stop_all 使用：触发停止命令并返回可等待的完成 Task（准确反映停止结束时刻）。
         /// </summary>
@@ -284,7 +287,11 @@ namespace 通用模拟器
         readonly DispatcherTimer clockTimer;
         /// <summary>Tick 显示刷新：后台高频计数不通知，改由低频 UI 定时器批量刷新，避免跨线程通知风暴</summary>
         readonly DispatcherTimer tickRefreshTimer;
+        /// <summary>配置自动保存定时器：崩溃/断电会丢失只在关闭时落盘的配置</summary>
+        readonly DispatcherTimer autoSaveTimer;
         static readonly TimeSpan TickRefreshInterval = TimeSpan.FromMilliseconds(200);
+        /// <summary>配置自动保存间隔：30 秒一次，兼顾及时性与写盘开销</summary>
+        static readonly TimeSpan AutoSaveInterval = TimeSpan.FromSeconds(30);
 
         // 静态事件处理器需保存引用以便 Dispose 退订，避免已释放 VM 被静态根引用
         readonly EventHandler stationsChangedHandler;
@@ -297,12 +304,15 @@ namespace 通用模拟器
             disposed = true;
             clockTimer.Stop();
             tickRefreshTimer.Stop();
+            autoSaveTimer.Stop();
+            stationTargetsTimer?.Stop();
             McpService?.Dispose();
 
             // 退订静态事件/委托：否则 VM 及其配置被静态根引用，释放后仍收到通知
             NetworkConfigModel.StationsChanged -= stationsChangedHandler;
             ModelClipboard.Changed -= clipboardChangedHandler;
             NetworkList.ListChanged -= networkListChangedHandler;
+            if (McpService is not null) McpService.StateChanged -= McpService_StateChanged;
             RuleRuntime.ResolveSlave = null;
 
             var source = cts;
@@ -337,21 +347,18 @@ namespace 通用模拟器
             {
                 if (suppressStationTargetRefresh) return;
                 // 后台线程（DoWork 停止时恢复 CanEdit）也会触发这条通知链，
-                // 而 RefreshStationTargets 会改动 UI 绑定的集合，必须切回 UI 线程执行
+                // 而刷新会改动 UI 绑定的集合，必须切回 UI 线程执行
                 var dispatcher = System.Windows.Application.Current?.Dispatcher;
                 if (dispatcher is not null && !dispatcher.CheckAccess())
                 {
                     try
                     {
-                        dispatcher.BeginInvoke(() =>
-                        {
-                            if (!suppressStationTargetRefresh) RefreshStationTargets();
-                        });
+                        dispatcher.BeginInvoke(ScheduleStationTargetsRefresh);
                     }
                     catch { }
                     return;
                 }
-                RefreshStationTargets();
+                ScheduleStationTargetsRefresh();
             };
             networkListChangedHandler = (_, __) =>
             {
@@ -393,8 +400,23 @@ namespace 通用模拟器
             tickRefreshTimer = new DispatcherTimer { Interval = TickRefreshInterval };
             tickRefreshTimer.Tick += (_, __) => RefreshTickDisplay();
 
+            // 下拉选项刷新防抖：连续输入站点名/站号时合并成一次刷新
+            stationTargetsTimer = new DispatcherTimer { Interval = StationTargetsDebounce };
+            stationTargetsTimer.Tick += (_, __) =>
+            {
+                stationTargetsTimer?.Stop();
+                if (!suppressStationTargetRefresh) RefreshStationTargets();
+            };
+
+            // 配置自动保存：定时比对内容指纹，改动过才落盘
+            autoSaveTimer = new DispatcherTimer { Interval = AutoSaveInterval };
+            autoSaveTimer.Tick += (_, __) => AutoSaveTick();
+            autoSaveTimer.Start();
+
             // MCP Server：按持久化设置自启动（失败只记日志，不影响主程序）
             McpService = new McpService(this);
+            // MCP 异常退出发生在后台线程：不订阅状态变化，状态栏会一直显示“运行中”
+            McpService.StateChanged += McpService_StateChanged;
             var mcpSettings = McpSettings.Load();
             if (mcpSettings.Enabled)
             {
@@ -422,6 +444,18 @@ namespace 通用模拟器
                 : string.IsNullOrWhiteSpace(service.LastError)
                     ? "MCP 服务：已关闭（点击开启）"
                     : $"MCP 服务：已停止\n{service.LastError}";
+        }
+
+        /// <summary>MCP 服务状态变化（含后台线程的异常退出）：切回 UI 线程刷新状态栏</summary>
+        void McpService_StateChanged(object? sender, EventArgs e)
+        {
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is not null && !dispatcher.CheckAccess())
+            {
+                try { dispatcher.BeginInvoke(UpdateMcpStatus); } catch { }
+                return;
+            }
+            UpdateMcpStatus();
         }
 
         /// <summary>供设置窗口在保存后刷新状态栏显示。</summary>
@@ -489,6 +523,33 @@ namespace 通用模拟器
             return null;
         }
 
+        /// <summary>
+        /// MCP start_all 使用：启动后等待各网络完成首轮初始化。
+        /// 端口被占用等真实失败发生在后台 DoWork 里，前置校验发现不了，
+        /// 不等待就会把“启动失败”当成“启动成功”返回给调用方。
+        /// </summary>
+        internal async Task<string?> TryStartForMcpAsync(int timeoutMs = 5000)
+        {
+            var error = TryStartForMcp();
+            if (error is not null) return error;
+
+            var probes = NetworkList
+                .Where(n => n is not null && n.IsEnable)
+                .Select(n => n.StartProbe?.Task)
+                .Where(t => t is not null)
+                .Select(t => t!)
+                .ToList();
+            if (probes.Count == 0) return null;
+
+            var all = Task.WhenAll(probes);
+            var finished = await Task.WhenAny(all, Task.Delay(timeoutMs)).ConfigureAwait(true);
+            if (!ReferenceEquals(finished, all))
+                return $"网络启动超时（{timeoutMs / 1000} 秒内未完成初始化），请查看日志";
+            // 结果为 null 表示该网络启动成功；非 null 为失败原因
+            var errors = all.Result.Where(e => e is not null).Select(e => e!).ToList();
+            return errors.Count > 0 ? string.Join("；", errors) : null;
+        }
+
         void StartCore()
         {
             if (disposed) return;
@@ -502,6 +563,8 @@ namespace 通用模拟器
             {
                 // 重置上一轮停止时留下的释放标记，否则重启后网络会被误判为已释放而无法创建
                 item.PrepareForStart();
+                // 首轮启动探测：让调用方（MCP start_all）能等到真实启动结果
+                item.StartProbe = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
                 // 启动即锁定配置（DoWork 里也会再置一次，这里是为了让 UI 立刻变灰）
                 item.CanEdit = false;
                 foreach (var station in item.StationList.ToArray()) station.CanEdit = false;
@@ -530,7 +593,7 @@ namespace 通用模拟器
             {
                 n.NotifyPasteCommandsChanged();
                 n.NotifyEditCommandsChanged();
-foreach (var s in n.StationList.ToArray())
+                foreach (var s in n.StationList.ToArray())
                     {
                         if (s is null) continue;
                         s.NotifyPasteCommandsChanged();
@@ -602,11 +665,18 @@ foreach (var s in n.StationList.ToArray())
         {
             if (cts is null) return;
             AppLogger.Info("停止所有网络", nameof(Stop));
+            LastStopError = null;
             var source = cts;
             source.Cancel();
             // 等待所有网络退出并释放资源后才置空：期间 IsRunning 仍为 true，
             // 用户无法点击“启动”，避免新旧网络抢同一端口
-            try { await Task.WhenAll(tasks.ToArray()); } catch { }
+            try { await Task.WhenAll(tasks.ToArray()); }
+            catch (Exception ex)
+            {
+                // 停止过程中的异常必须让调用方看见：吞掉后无法判断网络是否真的停干净
+                LastStopError = ex.Message;
+                AppLogger.Exception("停止网络时发生异常", ex, nameof(Stop));
+            }
             // 等待期间窗口可能已关闭并由 Dispose 接管清理：此时不要重复 Dispose/Clear
             if (ReferenceEquals(cts, source)) cts = null;
             if (!disposed)
@@ -639,6 +709,7 @@ foreach (var s in n.StationList.ToArray())
             {
                 Directory.CreateDirectory(AppDataDir);
                 var file = new ParameterFile { Name = ConfigName, NetworkList = NetworkList };
+                var json = file.ToJson();
                 var target = SettingPath;
                 if (settingLoadFailed && !settingBackupOk)
                 {
@@ -646,12 +717,37 @@ foreach (var s in n.StationList.ToArray())
                     target = SettingPath + ".recovered";
                     AppLogger.Warning($"原配置文件未能备份，当前配置已保存到 {target}", nameof(SaveSetting));
                 }
-                AtomicFile.WriteAllText(target, file.ToJson());
+                AtomicFile.WriteAllText(target, json);
+                lastSavedFingerprint = json;
             }
             catch (Exception ex)
             {
                 AppLogger.Exception("保存配置失败", ex);
                 throw new IOException($"保存配置失败：{ex.Message}", ex);
+            }
+        }
+
+        /// <summary>上次落盘的配置内容指纹：用于自动保存时判断配置是否真的改过</summary>
+        string? lastSavedFingerprint;
+
+        /// <summary>
+        /// 自动保存：配置原本只在关闭窗口时落盘，程序崩溃、被任务管理器结束或断电都会丢失全部配置。
+        /// 这里定时比对内容指纹，只有真的改过才写盘，避免无谓的磁盘写入。
+        /// </summary>
+        void AutoSaveTick()
+        {
+            if (disposed) return;
+            try
+            {
+                var json = new ParameterFile { Name = ConfigName, NetworkList = NetworkList }.ToJson();
+                if (json == lastSavedFingerprint) return;
+                SaveSetting();
+                AppLogger.Info("配置已自动保存", nameof(AutoSaveTick));
+            }
+            catch (Exception ex)
+            {
+                // 自动保存失败不弹窗（可能发生在用户正忙其它操作时），只记日志
+                AppLogger.Exception("自动保存配置失败", ex, nameof(AutoSaveTick));
             }
         }
 
@@ -700,6 +796,8 @@ foreach (var s in n.StationList.ToArray())
                         item.RemoveNullItems();
                         NetworkList.Add(item);
                     }
+                    // 记录当前指纹：避免启动后立刻重复写盘
+                    lastSavedFingerprint = new ParameterFile { Name = ConfigName, NetworkList = NetworkList }.ToJson();
                 }
             }
             catch (Exception ex)
@@ -842,6 +940,26 @@ foreach (var s in n.StationList.ToArray())
         /// <summary>跨网络移动站点期间暂停选项刷新：避免移除/加入的中间态清空规则里对移动站点的引用</summary>
         bool suppressStationTargetRefresh;
 
+        /// <summary>
+        /// 防抖刷新下拉选项：站点名/站号改为逐字提交后，每敲一个键都会触发一次全量刷新
+        /// （重建三层下拉选项 + 对所有规则重新同步选择），大配置下会明显卡顿。
+        /// 这里把连续输入合并成最后一次刷新。
+        /// </summary>
+        /// <remarks>可空：构造函数里事件订阅早于定时器创建，未赋值时不能直接访问。</remarks>
+        readonly DispatcherTimer? stationTargetsTimer;
+
+        static readonly TimeSpan StationTargetsDebounce = TimeSpan.FromMilliseconds(200);
+
+        void ScheduleStationTargetsRefresh()
+        {
+            if (disposed) return;
+            var timer = stationTargetsTimer;
+            // 构造尚未完成（定时器还没创建）时直接刷新，避免空引用
+            if (timer is null) { RefreshStationTargets(); return; }
+            timer.Stop();
+            timer.Start();
+        }
+
         /// <summary>刷新所有站点下拉选项（供伺服流量泵选择输出目标）</summary>
         public void RefreshStationTargets()
         {
@@ -859,12 +977,23 @@ foreach (var s in n.StationList.ToArray())
 
                 // 原地更新选项对象，保持引用稳定，避免 SelectedItem 因对象重建而丢失
                 var networkIds = new HashSet<Guid>();
+                // 用字典索引替代 FirstOrDefault 线性查找：站点多时每次刷新都是 O(n²)
+                var networkIndex = new Dictionary<Guid, NetworkTargetOption>();
+                foreach (var o in networks)
+                    if (!networkIndex.ContainsKey(o.Id)) networkIndex[o.Id] = o;
                 foreach (var network in networkList)
                 {
                     networkIds.Add(network.Id);
-                    var opt = networks.FirstOrDefault(o => o.Id == network.Id);
-                    if (opt is null) networks.Add(new NetworkTargetOption { Id = network.Id, Name = network.Name });
-                    else opt.Name = network.Name;
+                    if (!networkIndex.TryGetValue(network.Id, out var opt))
+                    {
+                        opt = new NetworkTargetOption { Id = network.Id, Name = network.Name };
+                        networkIndex[network.Id] = opt;
+                        networks.Add(opt);
+                    }
+                    else if (opt.Name != network.Name)
+                    {
+                        opt.Name = network.Name;
+                    }
                 }
                 for (int i = networks.Count - 1; i >= 0; i--)
                 {
@@ -873,22 +1002,26 @@ foreach (var s in n.StationList.ToArray())
                 }
 
                 var stationIds = new HashSet<Guid>();
+                var stationIndex = new Dictionary<Guid, StationTargetOption>();
+                foreach (var o in stations)
+                    if (!stationIndex.ContainsKey(o.StationId)) stationIndex[o.StationId] = o;
                 foreach (var network in networkList)
                 {
                     foreach (var station in network.StationList.ToArray())
                     {
                         if (station is null) continue;
                         stationIds.Add(station.Id);
-                        var opt = stations.FirstOrDefault(o => o.StationId == station.Id);
-                        var display = $"{station.StationNo} ({station.Name})";
-                        if (opt is null)
+                        if (!stationIndex.TryGetValue(station.Id, out var opt))
                         {
-                            stations.Add(new StationTargetOption
+                            opt = new StationTargetOption
                             {
                                 NetworkId = network.Id, StationId = station.Id,
                                 NetworkName = network.Name, StationNo = station.StationNo,
-                                StationName = station.Name, DisplayName = display
-                            });
+                                StationName = station.Name,
+                                DisplayName = $"{station.StationNo} ({station.Name})"
+                            };
+                            stationIndex[station.Id] = opt;
+                            stations.Add(opt);
                         }
                         else
                         {
@@ -896,7 +1029,7 @@ foreach (var s in n.StationList.ToArray())
                             opt.NetworkName = network.Name;
                             opt.StationNo = station.StationNo;
                             opt.StationName = station.Name;
-                            opt.DisplayName = display;
+                            opt.DisplayName = $"{station.StationNo} ({station.Name})";
                         }
                     }
                 }

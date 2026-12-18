@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Protocol;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Serialization;
 using NModbus;
 using NModbus.Extensions;
 
@@ -17,6 +18,12 @@ namespace 通用模拟器
         public required string Schema { get; init; }
         /// <summary>是否无副作用（用于 readOnlyHint 注解）。clear_logs 会清空界面日志，属于状态修改，不能算只读。</summary>
         public bool ReadOnly => (Group is McpToolGroups.Read or McpToolGroups.Log) && Name != "clear_logs";
+        /// <summary>
+        /// 运行中是否仍允许执行。
+        /// 默认 false：配置类工具在网络运行期改配置会与后台 DoWork 争用集合。
+        /// save_config 例外——它只是把当前配置写盘，不改动运行期的站点/规则集合。
+        /// </summary>
+        public bool AllowWhileRunning { get; init; }
         public required Func<MainWindowViewModel, JsonElement, string> Execute { get; init; }
         /// <summary>需要等待异步操作完成的可选执行体；设置后优先于 Execute。</summary>
         public Func<MainWindowViewModel, JsonElement, Task<string>>? ExecuteAsync { get; init; }
@@ -133,8 +140,13 @@ namespace 通用模拟器
             new()
             {
                 Name = "export_config", Group = McpToolGroups.Read, Schema = EmptySchema,
-                Description = "导出当前全部配置为 JSON（不含运行时状态）。",
-                Execute = (vm, _) => new ParameterFile { Name = vm.ConfigName, NetworkList = vm.NetworkList }.ToJson(Formatting.Indented)
+                Description = "导出当前全部配置为 JSON（不含运行时状态）。字段名为 camelCase，import_config 可直接回传。",
+                // MCP 客户端普遍按 camelCase 约定读写字段；Json.NET 反序列化默认支持大小写不敏感匹配，
+                // 因此 import_config 仍能读回本工具导出的内容（.lsts 文件格式不受影响，仍由界面导出保持 PascalCase）
+                Execute = (vm, _) => JsonConvert.SerializeObject(
+                    new ParameterFile { Name = vm.ConfigName, NetworkList = vm.NetworkList },
+                    Formatting.Indented,
+                    new JsonSerializerSettings { ContractResolver = new CamelCasePropertyNamesContractResolver() })
             },
             new()
             {
@@ -155,11 +167,19 @@ namespace 通用模拟器
             new()
             {
                 Name = "start_all", Group = McpToolGroups.RuntimeControl, Schema = EmptySchema,
-                Description = "启动所有网络。运行中或配置校验失败时返回错误。",
+                Description = "启动所有网络。等待各网络完成初始化后返回；端口被占用等启动失败会如实返回错误。",
+                // 同步入口（不等待初始化结果）：仅作兜底，实际调度优先使用下面的异步执行体
                 Execute = (vm, _) =>
                 {
-                    // 使用不弹窗的 MCP 专用路径：配置校验失败返回错误文本，而非 modal MessageBox 卡住 UI
                     var error = vm.TryStartForMcp();
+                    if (error is not null) throw new InvalidOperationException(error);
+                    return Json(new { started = vm.IsRunning });
+                },
+                ExecuteAsync = async (vm, _) =>
+                {
+                    // 使用不弹窗的 MCP 专用路径：配置校验失败返回错误文本，而非 modal MessageBox 卡住 UI
+                    // 并等待首轮初始化结果：端口占用等失败发生在后台 DoWork 里，不等待会误报“已启动”
+                    var error = await vm.TryStartForMcpAsync().ConfigureAwait(true);
                     if (error is not null) throw new InvalidOperationException(error);
                     return Json(new { started = vm.IsRunning });
                 }
@@ -176,7 +196,11 @@ namespace 通用模拟器
                     {
                         try { await completion.ConfigureAwait(true); } catch { }
                     }
-                    return Json(new { running = vm.IsRunning });
+                    // 停止过程中的异常不再静默吞掉：通过 error 字段如实反馈
+                    var error = vm.LastStopError;
+                    return error is null
+                        ? Json(new { running = vm.IsRunning })
+                        : Json(new { running = vm.IsRunning, error });
                 }
             },
 
@@ -519,6 +543,10 @@ namespace 通用模拟器
                 {
                     var json = GetString(a, "json", "");
                     if (string.IsNullOrWhiteSpace(json)) throw new ArgumentException("json 不能为空");
+                    // 整体替换配置会丢弃正在运行的从站，必须先停止：
+                    // 否则后台 DoWork 仍在遍历旧集合并持有已释放的从站
+                    if (vm.IsRunning)
+                        throw new InvalidOperationException("网络运行中，禁止导入配置，请先调用 stop_all");
                     var file = ParameterFile.Parse(json);
                     var list = file.NetworkList ?? throw new ArgumentException("配置中没有 NetworkList");
                     // 与 UI 导入走同一套补齐/去重逻辑（含规则 Id），避免空/重复 GUID 破坏按 GUID 定位
@@ -536,7 +564,8 @@ namespace 通用模拟器
             new()
             {
                 Name = "save_config", Group = McpToolGroups.ConfigWrite, Schema = EmptySchema,
-                Description = "把当前配置保存到本地设置文件。",
+                Description = "把当前配置保存到本地设置文件。运行中也可调用（只写盘，不改动运行期配置对象）。",
+                AllowWhileRunning = true,
                 Execute = (vm, _) =>
                 {
                     try { vm.SaveSetting(); return Json(new { saved = true }); }

@@ -38,6 +38,12 @@ namespace 通用模拟器
         public string LastError => lastError;
         public string Endpoint => Settings.Endpoint;
 
+        /// <summary>
+        /// 服务状态变化（启动 / 停止 / 异常退出）时触发。
+        /// 异常退出发生在后台线程，不触发的话状态栏会一直显示“运行中”。
+        /// </summary>
+        public event EventHandler? StateChanged;
+
         McpSettings settings = new();
         public McpSettings Settings => settings;
 
@@ -78,6 +84,7 @@ namespace 通用模拟器
                 });
                 running = true;
                 AppLogger.Info($"MCP Server 已启动（stdio，级别 {settings.AccessLevel}）", nameof(Start));
+                StateChanged?.Invoke(this, EventArgs.Empty);
                 return;
             }
 
@@ -116,6 +123,7 @@ namespace 通用模拟器
             running = true;
             lastError = "";
             AppLogger.Info($"MCP Server 已启动：{prefix}（级别 {settings.AccessLevel}）", nameof(Start));
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
 
         public void Stop()
@@ -159,6 +167,7 @@ namespace 通用模拟器
             httpTask = null;
             serverTask = null;
             AppLogger.Info("MCP Server 已停止", nameof(Stop));
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
 
         void Fail(string message, Exception ex)
@@ -278,9 +287,11 @@ namespace 通用模拟器
             if (settings.AccessLevel == McpAccessLevel.ReadOnly && !tool.ReadOnly)
                 return Error("当前访问级别为只读，写操作不可用");
 
-            // 运行中禁止改配置（完全级别除外，但仍需谨慎）
-            if (tool.Group == McpToolGroups.ConfigWrite && vm.IsRunning && settings.AccessLevel != McpAccessLevel.Full)
-                return Error("运行中禁止修改配置，请先停止");
+            // 运行中禁止改配置：配置里的站点/规则集合正被后台 DoWork 遍历并持有从站引用，
+            // 此时增删改会导致“集合已修改”异常或写入已释放的从站
+            // （save_config 只写盘，不触碰运行期集合，单独放行）
+            if (tool.Group == McpToolGroups.ConfigWrite && vm.IsRunning && !tool.AllowWhileRunning)
+                return Error("运行中禁止修改配置，请先调用 stop_all 停止所有网络");
 
             var args = request.Arguments is null ? new JsonElement() :
                 STJ.Deserialize<JsonElement>(STJ.Serialize(request.Arguments, McpJsonUtilities.ProtocolOptions));
@@ -306,8 +317,8 @@ namespace 通用模拟器
                             // 在 UI 线程上、真正执行前再检查一次：
                             // 前面的检查发生在等待 toolGate 之前，期间用户可能已经启动了网络，
                             // 那时“运行中禁止改配置”的约束就被绕过了
-                            if (tool.Group == McpToolGroups.ConfigWrite && vm.IsRunning && settings.AccessLevel != McpAccessLevel.Full)
-                                throw new InvalidOperationException("运行中禁止修改配置，请先停止");
+                            if (tool.Group == McpToolGroups.ConfigWrite && vm.IsRunning && !tool.AllowWhileRunning)
+                                throw new InvalidOperationException("运行中禁止修改配置，请先调用 stop_all 停止所有网络");
                             return tool.Execute(vm, args);
                         }, DispatcherPriority.Background).Task.ConfigureAwait(false);
                 }

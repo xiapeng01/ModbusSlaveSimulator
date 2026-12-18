@@ -837,7 +837,7 @@
                                                                                                                         </DockPanel>
                                                                                                                         <DockPanel>
                                                                                                                             <TextBlock Text="(H)" VerticalAlignment="Center"/>
-                                                                                                                            <TextBox Text="{Binding InputAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}"/>
+                                                                                                                            <TextBox Text="{Binding InputAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}" ToolTip="仅支持十六进制，如 1F、0x10、FF；非法输入会标红且不生效"/>
                                                                                                                         </DockPanel>
                                                                                                                     </UniformGrid>
                                                                                                                     <TextBlock Grid.Row="6" Grid.Column="0" Text="读取缩放" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
@@ -922,7 +922,7 @@
                                                                                                                             </DockPanel>
                                                                                                                             <DockPanel>
                                                                                                                                 <TextBlock Text="(H)" VerticalAlignment="Center"/>
-                                                                                                                                <TextBox Text="{Binding InputAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}"/>
+                                                                                                                                <TextBox Text="{Binding InputAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}" ToolTip="仅支持十六进制，如 1F、0x10、FF；非法输入会标红且不生效"/>
                                                                                                                             </DockPanel>
                                                                                                                         </UniformGrid>
                                                                                                                         <TextBlock Grid.Row="7" Grid.Column="0" Text="源数量" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
@@ -994,7 +994,7 @@
                                                                                                                             </DockPanel>
                                                                                                                             <DockPanel>
                                                                                                                                 <TextBlock Text="(H)" VerticalAlignment="Center"/>
-                                                                                                                                <TextBox Text="{Binding StartAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}"/>
+                                                                                                                                <TextBox Text="{Binding StartAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}" ToolTip="仅支持十六进制，如 1F、0x10、FF；非法输入会标红且不生效"/>
                                                                                                                             </DockPanel>
                                                                                                                         </UniformGrid>
                                                                                                                         <TextBlock Grid.Row="6" Grid.Column="0" Text="目标数量" Style="{StaticResource FormLabel}" Margin="0,10,10,0"/>
@@ -1085,7 +1085,7 @@
                                                                                                                         </DockPanel>
                                                                                                                         <DockPanel>
                                                                                                                             <TextBlock Text="(H)" VerticalAlignment="Center"/>
-                                                                                                                            <TextBox Text="{Binding StartAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}"/>
+                                                                                                                            <TextBox Text="{Binding StartAddress, UpdateSourceTrigger=PropertyChanged,Converter={local:HexStringToIntConverter}}" ToolTip="仅支持十六进制，如 1F、0x10、FF；非法输入会标红且不生效"/>
                                                                                                                         </DockPanel>
                                                                                                                     </UniformGrid>
                                                                                                                     <TextBlock Grid.Row="6" Grid.Column="0" Text="缩放" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
@@ -1101,7 +1101,7 @@
                                                                                                                     <TextBlock Grid.Row="8" Grid.Column="0" Text="数量" Style="{StaticResource FormLabel}" Margin="0,10,10,0"
                                                                                                                                Visibility="{Binding RulerType, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter='Random,ServoFlowPump'}"/>
                                                                                                                     <TextBox Grid.Row="8" Grid.Column="1" Text="{Binding Length, UpdateSourceTrigger=PropertyChanged}" Margin="0,10,0,0"
-                                                                                                                             ToolTip="每次生成/写入的寄存器个数（1~2000），从起始地址开始连续写入"
+                                                                                                                             ToolTip="每次生成/写入的寄存器个数（1~2000），从起始地址开始连续写入；数据类型为 String 时表示字符个数（ASCII 字符每个占 1 个寄存器）"
                                                                                                                              IsEnabled="{Binding CanEditOutputParams}"
                                                                                                                              Visibility="{Binding RulerType, Converter={local:RulerTypeVisibilityConverter}, ConverterParameter='Random,ServoFlowPump'}"/>
 

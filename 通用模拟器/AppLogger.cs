@@ -141,7 +141,9 @@ namespace 通用模拟器
                 Directory.CreateDirectory(logDir);
                 var sb = new StringBuilder();
                 foreach (var e in batch) sb.Append(e).Append(Environment.NewLine);
-                File.AppendAllText(CurrentLogFile, sb.ToString(), Encoding.UTF8);
+                var file = CurrentLogFile;
+                RotateIfTooLarge(file);
+                File.AppendAllText(file, sb.ToString(), Encoding.UTF8);
             }
             catch
             {
@@ -163,6 +165,26 @@ namespace 通用模拟器
         {
             foreach (var e in batch) Entries.Add(e);
             while (Entries.Count > MaxEntries) Entries.RemoveAt(0);
+        }
+
+        /// <summary>单个日志文件的大小上限：超过后长期运行会把磁盘写满</summary>
+        const long MaxLogBytes = 5L * 1024 * 1024;
+
+        /// <summary>
+        /// 超过上限时把当前日志归档为 .1 并重新开始写新文件（只保留一代归档）。
+        /// 归档失败不影响日志写入本身。
+        /// </summary>
+        static void RotateIfTooLarge(string file)
+        {
+            try
+            {
+                if (!File.Exists(file)) return;
+                if (new FileInfo(file).Length < MaxLogBytes) return;
+                var archive = file + ".1";
+                try { if (File.Exists(archive)) File.Delete(archive); } catch { }
+                File.Move(file, archive);
+            }
+            catch { }
         }
 
         /// <summary>

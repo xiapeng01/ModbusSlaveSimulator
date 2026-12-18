@@ -249,10 +249,24 @@
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.55"/>
                         </Trigger>
+                        <!-- 校验失败时强制红框：放在模板触发器末尾，才能盖过上面“悬停/聚焦”改边框色的规则
+                             （模板触发器优先级高于样式触发器，用户正在输入时也能看出输入没被接受） -->
+                        <Trigger Property="Validation.HasError" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource DangerBrush}"/>
+                            <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <!-- 绑定校验失败（如十六进制输入非法）：红框 + 悬停提示，让用户看得出输入没被接受 -->
+        <Style.Triggers>
+            <Trigger Property="Validation.HasError" Value="True">
+                <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}"/>
+                <Setter Property="ToolTip"
+                        Value="{Binding Path=(Validation.Errors)[0].ErrorContent, RelativeSource={RelativeSource Self}}"/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!-- ============ 下拉框 ============ -->

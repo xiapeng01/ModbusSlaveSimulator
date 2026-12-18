@@ -202,6 +202,15 @@ namespace 通用模拟器
         }
 
         [JsonIgnore] public IModbusSlaveNetwork? SlaveNetwork;
+
+        /// <summary>
+        /// 首轮启动结果探测：MCP start_all 用它确认网络是否真的起来了。
+        /// 结果为 null 表示启动成功，非 null 为失败原因；未完成的表示还在启动中。
+        /// </summary>
+        internal TaskCompletionSource<string?>? StartProbe;
+
+        /// <summary>最近一次创建从站网络失败的错误信息（供首轮探测如实反馈）</summary>
+        string? lastNetworkError;
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
         void AddStation()
@@ -430,6 +439,7 @@ namespace 通用模拟器
         /// <summary>启动前重置运行期标记，使新一轮可以重建从站网络</summary>
         public void PrepareForStart()
         {
+            lastNetworkError = null;
             lock (networkLock)
             {
                 released = false;
@@ -534,6 +544,7 @@ namespace 通用模拟器
             {
                 nextRetryTime = DateTime.Now.AddSeconds(2);
                 AppLogger.Exception($"网络「{Name}」创建失败", ex);
+                lastNetworkError = $"{Name} 创建失败：{ex.Message}";
                 ReportError(ex.Message);
                 return null;
             }
@@ -564,13 +575,25 @@ namespace 通用模拟器
                     try
                     {
                         await Task.Delay(Interval, token);
-                        if (!IsEnable) continue;
+                        if (!IsEnable)
+                        {
+                            // 未启用的网络不参与启动，视为成功，避免调用方一直等待
+                            StartProbe?.TrySetResult(null);
+                            continue;
+                        }
                         CanEdit = false;
                         // 一并锁定所有站点（含未启用的），否则运行期仍可改站点 / 规则配置
                         foreach (var s in StationList.ToArray()) s.CanEdit = false;
 
                         var network = GetOrCreateNetwork();
-                        if (network is null) continue;
+                        if (network is null)
+                        {
+                            // 首轮启动失败（如端口被占用）要如实反馈给调用方，而不是让调用方以为已启动
+                            StartProbe?.TrySetResult(lastNetworkError ?? $"网络「{Name}」启动失败");
+                            continue;
+                        }
+                        // 监听已就绪：首轮启动成功
+                        StartProbe?.TrySetResult(null);
 
                         // 用快照遍历，避免运行期集合变动导致“集合已修改”异常
                         var stations = StationList.ToArray();
@@ -642,6 +665,9 @@ namespace 通用模拟器
                         if (IsReleased(null)) throw new OperationCanceledException();
                         AppLogger.Exception($"网络「{Name}」本周期执行异常", ex, nameof(DoWork));
                         ReportError(ex.Message);
+                        // 首轮就抛异常时如实反馈给调用方：
+                        // 否则 start_all 只能等到超时才知道启动没成功
+                        StartProbe?.TrySetResult($"网络「{Name}」启动异常：{ex.Message}");
                     }
                 }
             }
@@ -1260,8 +1286,8 @@ namespace 通用模拟器
         static bool AllFinite(params double[] values)
             => values.All(v => !double.IsNaN(v) && !double.IsInfinity(v));
 
-        // 浮点→整型：直接强转是 unchecked 转换，超范围会静默回绕（40000 → Int16 变成 -25536），
-        // 这里统一做饱和截断；NaN 归零，避免把非法值写进从站
+        /// <summary>浮点→整型：直接强转是 unchecked 转换，超范围会静默回绕（40000 → Int16 变成 -25536），
+        /// 这里统一做饱和截断；NaN 归零，避免把非法值写进从站</summary>
         static short ToInt16Value(double v) => double.IsNaN(v) ? (short)0
             : v <= short.MinValue ? short.MinValue
             : v >= short.MaxValue ? short.MaxValue : (short)v;
@@ -1667,11 +1693,27 @@ namespace 通用模拟器
                 CultureInfo.InvariantCulture, out value);
         }
 
+        /// <summary>
+        /// 写入范围校验：正常路径由 Validate() 挡住，
+        /// 配置被外部改坏时不能把越界异常抛给底层（报错含糊，且会中断本轮其它写入）
+        /// </summary>
+        bool CheckWriteRange(int address, int count, EnumDataType dataType)
+        {
+            int words = WordCount(dataType);
+            if (address >= 0 && count >= 0 && address + count * words <= 65536) return true;
+            AppLogger.Warning($"规则「{Name}」写入范围超出 65535（地址 {address}，数量 {count}，类型 {dataType}），已跳过本次写入",
+                nameof(WriteValues));
+            return false;
+        }
+
         /// <summary>通用多值写入：字节序由写入扩展方法按目标从站自身设置处理</summary>
         void WriteValues(IModbusSlave slave, EnumRegisterType regType, EnumDataType dataType, int address, double[] values)
         {
             int count = values.Length;
             if (count <= 0) return;
+            // 写入范围二次校验：正常路径由 Validate() 挡住，
+            // 配置被外部改坏时不能把越界异常抛给底层（报错含糊且会中断本轮其它写入）
+            if (!CheckWriteRange(address, count, dataType)) return;
             bool readOnly = regType == EnumRegisterType.ReadOnly;
             switch (dataType)
             {
@@ -1799,6 +1841,7 @@ namespace 通用模拟器
         {
             int addr = StartAddress;
             int count = Math.Max(1, Length);
+            if (!CheckWriteRange(addr, count, DataType)) return;
             bool readOnly = RegisterType == EnumRegisterType.ReadOnly;
 
             //直接分配目标类型数组并原地填充，避免 Enumerable.Repeat/Select 迭代器与双份数组
@@ -1877,6 +1920,7 @@ namespace 通用模拟器
 
             int addr = StartAddress;
             int len = Length;
+            if (!CheckWriteRange(addr, len, DataType)) return;
             bool readOnly = RegisterType == EnumRegisterType.ReadOnly;
 
             if (DataType == EnumDataType.Bool)

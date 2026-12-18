@@ -4,6 +4,14 @@ using System.Windows.Controls;
 
 namespace 通用模拟器
 {
+    /// <summary>下拉选项：显示文本 + 实际值（配合 SelectedValuePath 使用）</summary>
+    public sealed class ChoiceOption
+    {
+        public string Text { get; init; } = "";
+        public object Value { get; init; } = null!;
+        public override string ToString() => Text;
+    }
+
     public partial class McpSettingsWindow : Window
     {
         readonly MainWindowViewModel vm;
@@ -12,6 +20,26 @@ namespace 通用模拟器
         {
             InitializeComponent();
             vm = viewModel;
+            // 下拉选项用 ItemsSource + SelectedValue：
+            // 固定写死的 ComboBoxItem 只能靠 SelectedIndex 回显，
+            // 导入的设置值（尤其列表里没有的值）根本显示不出来
+            cmbTransport.ItemsSource = new[]
+            {
+                new ChoiceOption { Text = "Streamable HTTP（推荐）", Value = McpTransport.Http },
+                new ChoiceOption { Text = "stdio（子进程）", Value = McpTransport.Stdio },
+            };
+            cmbTransport.DisplayMemberPath = "Text";
+            cmbTransport.SelectedValuePath = "Value";
+
+            cmbAccess.ItemsSource = new[]
+            {
+                new ChoiceOption { Text = "只读", Value = McpAccessLevel.ReadOnly },
+                new ChoiceOption { Text = "读写（可改配置与写寄存器）", Value = McpAccessLevel.ReadWrite },
+                new ChoiceOption { Text = "完全（含启停等运行期控制）", Value = McpAccessLevel.Full },
+            };
+            cmbAccess.DisplayMemberPath = "Text";
+            cmbAccess.SelectedValuePath = "Value";
+
             // 所有 XAML 控件已创建完毕后再挂事件；若在 XAML 上挂接，
             // Text="3000"/IsSelected="True" 等初始值会在 InitializeComponent 期间触发处理器，
             // 此时后面的控件（如 cmbHost）尚未生成，访问会抛 NullReferenceException。
@@ -25,17 +53,12 @@ namespace 通用模拟器
         void LoadFrom(McpSettings s)
         {
             chkEnabled.IsChecked = s.Enabled;
-            cmbTransport.SelectedIndex = s.Transport == McpTransport.Stdio ? 1 : 0;
+            cmbTransport.SelectedValue = s.Transport;
             cmbHost.Text = s.Host;
             txtPort.Text = s.Port.ToString();
             txtPath.Text = s.Path;
             txtToken.Password = s.Token;
-            cmbAccess.SelectedIndex = s.AccessLevel switch
-            {
-                McpAccessLevel.ReadOnly => 0,
-                McpAccessLevel.Full => 2,
-                _ => 1
-            };
+            cmbAccess.SelectedValue = s.AccessLevel;
             chkRead.IsChecked = s.ToolGroups.HasFlag(McpToolGroups.Read);
             chkConfig.IsChecked = s.ToolGroups.HasFlag(McpToolGroups.ConfigWrite);
             chkRuntime.IsChecked = s.ToolGroups.HasFlag(McpToolGroups.RuntimeControl);
@@ -49,7 +72,7 @@ namespace 通用模拟器
             var s = new McpSettings
             {
                 Enabled = chkEnabled.IsChecked == true,
-                Transport = cmbTransport.SelectedIndex == 1 ? McpTransport.Stdio : McpTransport.Http,
+                Transport = cmbTransport.SelectedValue is McpTransport transport ? transport : McpTransport.Http,
                 Host = string.IsNullOrWhiteSpace(cmbHost.Text) ? "127.0.0.1" : cmbHost.Text.Trim(),
                 Path = string.IsNullOrWhiteSpace(txtPath.Text) ? "/mcp" : txtPath.Text.Trim(),
                 Token = txtToken.Password ?? ""
@@ -58,12 +81,7 @@ namespace 通用模拟器
                 throw new ArgumentException("端口必须是 1~65535 之间的整数");
             s.Port = port;
 
-            s.AccessLevel = cmbAccess.SelectedIndex switch
-            {
-                0 => McpAccessLevel.ReadOnly,
-                2 => McpAccessLevel.Full,
-                _ => McpAccessLevel.ReadWrite
-            };
+            s.AccessLevel = cmbAccess.SelectedValue is McpAccessLevel level ? level : McpAccessLevel.ReadWrite;
             var groups = McpToolGroups.None;
             if (chkRead.IsChecked == true) groups |= McpToolGroups.Read;
             if (chkConfig.IsChecked == true) groups |= McpToolGroups.ConfigWrite;
