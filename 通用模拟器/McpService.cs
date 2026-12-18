@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Threading;
 using STJ = System.Text.Json.JsonSerializer;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,6 +24,8 @@ namespace 通用模拟器
         readonly MainWindowViewModel vm;
         readonly System.Windows.Threading.Dispatcher uiDispatcher;
         readonly ILoggerFactory logger = NullLoggerFactory.Instance;
+        // 工具执行串行化 + 低优先级：避免大量 MCP 请求把 UI 调度队列塞满导致界面卡顿
+        readonly SemaphoreSlim toolGate = new(1, 1);
         CancellationTokenSource? cts;
         HttpListener? listener;
         Task? serverTask;
@@ -92,7 +95,8 @@ namespace 通用模拟器
                 catch (Exception ex) { Fail("MCP 服务异常", ex); }
             });
 
-            httpTask = Task.Run(async () => await HttpLoopAsync(httpTransport, token));
+            var activeListener = listener;
+            httpTask = Task.Run(async () => await HttpLoopAsync(activeListener, httpTransport, token));
             running = true;
             lastError = "";
             AppLogger.Info($"MCP Server 已启动：{prefix}（级别 {settings.AccessLevel}）", nameof(Start));
@@ -102,11 +106,32 @@ namespace 通用模拟器
         {
             if (!running && cts is null) return;
             running = false;
-            cts?.Cancel();
+            // 只做非阻塞的取消与关闭；不在调用线程（可能是 UI 线程）上 Wait 后台任务，
+            // 否则等待超时（最多 4 秒）会直接表现为界面卡顿。
+            var source = cts;
+            var oldHttp = httpTask;
+            var oldServer = serverTask;
+            source?.Cancel();
             try { listener?.Stop(); listener?.Close(); } catch { }
-            try { httpTask?.Wait(TimeSpan.FromSeconds(2)); } catch { }
-            try { serverTask?.Wait(TimeSpan.FromSeconds(2)); } catch { }
-            cts?.Dispose();
+
+            // 后台任务在取消后自行退出，随后在线程池上回收资源（含 CTS），UI 不等待。
+            if (source is not null || oldHttp is not null || oldServer is not null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        if (oldHttp is not null) await oldHttp.ConfigureAwait(false);
+                    }
+                    catch { }
+                    try
+                    {
+                        if (oldServer is not null) await oldServer.ConfigureAwait(false);
+                    }
+                    catch { }
+                    try { source?.Dispose(); } catch { }
+                });
+            }
             cts = null;
             listener = null;
             httpTask = null;
@@ -127,12 +152,12 @@ namespace 通用模拟器
             if (string.IsNullOrWhiteSpace(s.Host)) throw new ArgumentException("监听地址不能为空");
         }
 
-        async Task HttpLoopAsync(StreamableHttpServerTransport transport, CancellationToken token)
+        async Task HttpLoopAsync(HttpListener activeListener, StreamableHttpServerTransport transport, CancellationToken token)
         {
-            while (!token.IsCancellationRequested && listener is not null)
+            while (!token.IsCancellationRequested && activeListener is not null)
             {
                 HttpListenerContext ctx;
-                try { ctx = await listener.GetContextAsync().ConfigureAwait(false); }
+                try { ctx = await activeListener.GetContextAsync().ConfigureAwait(false); }
                 catch { break; }
 
                 if (!Authorized(ctx.Request))
@@ -239,10 +264,13 @@ namespace 通用模拟器
             var args = request.Arguments is null ? new JsonElement() :
                 STJ.Deserialize<JsonElement>(STJ.Serialize(request.Arguments, McpJsonUtilities.ProtocolOptions));
 
+            // 工具在 UI 线程上串行、低优先级执行：既不并发竞争集合，也不抢占界面输入/渲染。
+            // 大量 MCP 请求只会排队，不会把高优先级的 UI 操作挤出调度队列造成卡顿。
+            await toolGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                // 所有应用操作切回 UI 线程执行，避免与后台/UI 集合竞争
-                var json = await uiDispatcher.InvokeAsync(() => tool.Execute(vm, args)).Task.ConfigureAwait(false);
+                var json = await uiDispatcher.InvokeAsync(
+                    () => tool.Execute(vm, args), DispatcherPriority.Background).Task.ConfigureAwait(false);
                 return Ok(json);
             }
             catch (Exception ex)
@@ -250,6 +278,7 @@ namespace 通用模拟器
                 AppLogger.Exception($"MCP 工具 {tool.Name} 执行失败", ex, nameof(DispatchAsync));
                 return Error($"{tool.Name} 执行失败：{ex.Message}");
             }
+            finally { toolGate.Release(); }
         }
 
         static CallToolResult Ok(string json) => new()

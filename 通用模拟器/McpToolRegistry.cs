@@ -17,7 +17,9 @@ namespace 通用模拟器
         public bool ReadOnly => Group is McpToolGroups.Read or McpToolGroups.Log;
         public required Func<MainWindowViewModel, JsonElement, string> Execute { get; init; }
 
-        public Tool ToProtocolTool() => new()
+        Tool? protocolTool;
+        // 工具定义是静态的：解析一次后复用，避免每次 tools/list 都重复解析全部 JSON Schema
+        public Tool ToProtocolTool() => protocolTool ??= new Tool
         {
             Name = Name,
             Description = Description,
