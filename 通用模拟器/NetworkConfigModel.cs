@@ -151,8 +151,27 @@ namespace 通用模拟器
                 OnPropertyChanged(nameof(StationList));
                 StationsChanged?.Invoke(this, EventArgs.Empty);
             };
+            // 集合可能为 null（反序列化时 JSON 显式写了 null），先补一个空集合再挂接
+            if (StationList is null) StationList = new BindingList<StationInformationModel>();
             StationList.ListChanged -= stationListHandler;
             StationList.ListChanged += stationListHandler;
+        }
+
+        /// <summary>
+        /// 剔除配置里的 null 站点/规则（手改 JSON、导入异常数据会产生）：
+        /// 这些空元素会让后续遍历（刷新下拉选项、启动校验）抛 NullReferenceException。
+        /// </summary>
+        public void RemoveNullItems()
+        {
+            if (StationList is null)
+            {
+                StationList = new BindingList<StationInformationModel>();
+                return;
+            }
+            for (int i = StationList.Count - 1; i >= 0; i--)
+                if (StationList[i] is null) StationList.RemoveAt(i);
+            foreach (var station in StationList)
+                station?.RemoveNullRulers();
         }
 
         /// <summary>站点集合发生增删时通知外部（如规则输出目标下拉列表）刷新</summary>
@@ -162,7 +181,25 @@ namespace 通用模拟器
 
         partial void OnNameChanged(string value) => NotifyStationsChanged(this);
 
-        partial void OnStationListChanged(BindingList<StationInformationModel> value) => HookStationList();
+        partial void OnStationListChanged(BindingList<StationInformationModel> value)
+        {
+            // 反序列化可能把集合置为 null，或在数组里塞入 null 元素：
+            // 不清理的话，后续遍历（刷新下拉选项、启动校验）会抛 NullReferenceException 直接崩掉
+            if (value is null)
+            {
+                StationList = new BindingList<StationInformationModel>();
+                return;
+            }
+            for (int i = value.Count - 1; i >= 0; i--)
+                if (value[i] is null) value.RemoveAt(i);
+            HookStationList();
+        }
+
+        /// <summary>可编辑状态变化（启停）：刷新依赖它的右键菜单命令，避免运行中仍显示“可复制/删除”</summary>
+        partial void OnCanEditChanged(bool value)
+        {
+            NotifyOnUIThread(NotifyEditCommandsChanged);
+        }
 
         [JsonIgnore] public IModbusSlaveNetwork? SlaveNetwork;
         [property: JsonIgnore]
@@ -225,6 +262,8 @@ namespace 通用模拟器
             }
             // 同批复制的站点之间互相引用要指向副本，否则副本仍指向原站点
             ModelCloner.RemapBatchStationRefs(copies, Id, idMap);
+            // 重映射后规则的目标/输入指向变了，需要重新同步下拉选项的显示
+            NotifyStationsChanged(this);
             if (last is not null) SelectedStation = last;
         }
 
@@ -249,15 +288,21 @@ namespace 通用模拟器
             if (copies.Count == 0) return;
             var target = ListSelection.Anchor<StationInformationModel>(parameter);
 
-            // 建立“原始 Id → 副本 Id”映射：粘贴出的站点之间互相引用要指向副本
+            // 快照 Id → 原始站点 Id：粘贴出的站点之间互相引用要指向副本
             var snapshots = ModelClipboard.Contents.OfType<StationInformationModel>().ToList();
-            var idMap = new Dictionary<Guid, Guid>();
-            for (int i = 0; i < snapshots.Count && i < copies.Count; i++)
-                if (ModelClipboard.TryGetSourceId(snapshots[i].Id, out var sourceId)) idMap[sourceId] = copies[i].Id;
+            var originalIds = new List<Guid>(copies.Count);
+            for (int i = 0; i < copies.Count; i++)
+                originalIds.Add(i < snapshots.Count && ModelClipboard.TryGetSourceId(snapshots[i].Id, out var sourceId)
+                    ? sourceId
+                    : snapshots[i].Id);
 
             int index = target is not null ? StationList.IndexOf(target) : -1;
             if (index < 0) index = StationList.Count - 1;
             int pasted = 0;
+            // 只登记“实际插入”的副本：未插入的副本若参与重映射，
+            // 会让其它副本指向一个并不存在的站点（悬空引用）
+            var idMap = new Dictionary<Guid, Guid>();
+            var inserted = new List<StationInformationModel>();
             foreach (var copy in copies)
             {
                 int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
@@ -271,15 +316,50 @@ namespace 通用模拟器
                 copy.Name = ModelCloner.WithCopySuffix(copy.Name);
                 index = Math.Clamp(index + 1, 0, StationList.Count);
                 StationList.Insert(index, copy);
+                var originalId = originalIds[pasted];
+                if (originalId != Guid.Empty) idMap[originalId] = copy.Id;
+                inserted.Add(copy);
                 pasted++;
             }
             if (pasted > 0) SelectedStation = copies[pasted - 1];
             // 同批粘贴的站点之间互相引用要指向副本，否则副本仍指向原站点
-            ModelCloner.RemapBatchStationRefs(copies, Id, idMap);
+            ModelCloner.RemapBatchStationRefs(inserted, Id, idMap);
+            // 重映射后规则的目标/输入指向变了，需要重新同步下拉选项的显示
+            NotifyStationsChanged(this);
         }
 
         /// <summary>供外部在剪贴板变化时刷新本站点的粘贴命令状态</summary>
         public void NotifyPasteCommandsChanged() => PasteStationCommand.NotifyCanExecuteChanged();
+
+        /// <summary>
+        /// 刷新与“可编辑”状态相关的命令：右键菜单里的复制/删除/重复等在启停后必须立即变灰/变亮。
+        /// RelayCommand 的 CanExecute 不会随 CanEdit 自动刷新（源生成器不生成 NotifyCanExecuteChangedFor），
+        /// 必须显式通知，否则运行中仍显示“可复制”，点击后才被静默忽略。
+        /// </summary>
+        public void NotifyEditCommandsChanged()
+        {
+            AddStationCommand.NotifyCanExecuteChanged();
+            RemoveStationCommand.NotifyCanExecuteChanged();
+            DuplicateStationCommand.NotifyCanExecuteChanged();
+            CopyStationCommand.NotifyCanExecuteChanged();
+            PasteStationCommand.NotifyCanExecuteChanged();
+            MoveStationUpCommand.NotifyCanExecuteChanged();
+            MoveStationDownCommand.NotifyCanExecuteChanged();
+            foreach (var station in StationList.ToArray())
+                station.NotifyEditCommandsChanged();
+        }
+
+        /// <summary>在 UI 线程执行命令状态刷新：后台线程（停止时恢复 CanEdit）直接通知会跨线程触碰界面</summary>
+        internal static void NotifyOnUIThread(Action action)
+        {
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is not null && !dispatcher.CheckAccess())
+            {
+                try { dispatcher.BeginInvoke(action); } catch { }
+                return;
+            }
+            action();
+        }
 
         [property: JsonIgnore]
         [RelayCommand(CanExecute = nameof(CanEdit))]
@@ -569,23 +649,39 @@ namespace 通用模拟器
             finally
             {
                 AppLogger.Info($"网络「{Name}」已停止运行", nameof(DoWork));
-                // 先释放底层资源：恢复 CanEdit 会经 BindingList 通知链触发 UI 刷新，
-                // 若该链路抛异常并发生在释放之前，SlaveNetwork 将永远不会释放（端口/串口被占住）
+                // 清理顺序很重要：
+                // 1) 先清站点运行期引用（Slave 指向已释放的从站时，UI 刷新会读到失效对象）
+                // 2) 再释放底层资源（端口/串口），失败也要继续往下走，不能卡住后面的清理
+                // 3) 最后恢复可编辑状态（会触发 BindingList 通知链），站点先、网络后，且各自兜底，
+                //    否则任一站点通知抛异常会让网络一直停在“不可编辑”，界面被永久锁死
+                foreach (var item in StationList.ToArray())
+                {
+                    try
+                    {
+                        item.Slave = null;
+                        item.Elapsed = 0;
+                        foreach (var ruler in item.RulerList.ToArray()) ruler.ResetRuntime();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Exception($"清理站点「{item.Name}」运行期状态失败", ex, nameof(DoWork));
+                    }
+                }
+
                 lock (networkLock)
                 {
                     released = true;    // 先标记再释放，让监听任务的收尾异常能被识别为预期行为
-                    try { SlaveNetwork?.Dispose(); } catch { }
+                    try { SlaveNetwork?.Dispose(); } catch (Exception ex) { AppLogger.Exception($"释放网络「{Name}」失败", ex, nameof(DoWork)); }
                     SlaveNetwork = null;
                 }
-                // 再清理站点运行期状态并恢复可编辑；用快照遍历，避免与 UI 线程的增删同时枚举 BindingList 抛“集合已修改”
+
                 foreach (var item in StationList.ToArray())
                 {
-                    item.Slave = null;
-                    item.Elapsed = 0;
-                    foreach (var ruler in item.RulerList.ToArray()) ruler.ResetRuntime();
+                    try { item.CanEdit = true; }
+                    catch (Exception ex) { AppLogger.Exception($"恢复站点「{item.Name}」可编辑状态失败", ex, nameof(DoWork)); }
                 }
-                CanEdit = true;
-                foreach (var item in StationList.ToArray()) item.CanEdit = true;
+                try { CanEdit = true; }
+                catch (Exception ex) { AppLogger.Exception($"恢复网络「{Name}」可编辑状态失败", ex, nameof(DoWork)); }
             }
         }
     }
@@ -643,11 +739,36 @@ namespace 通用模拟器
         void HookRulerList()
         {
             rulerListHandler ??= (_, __) => OnPropertyChanged(nameof(RulerList));
+            // 集合可能为 null（反序列化时 JSON 显式写了 null），先补一个空集合再挂接
+            if (RulerList is null) RulerList = new BindingList<RulerModel>();
             RulerList.ListChanged -= rulerListHandler;
             RulerList.ListChanged += rulerListHandler;
         }
 
-        partial void OnRulerListChanged(BindingList<RulerModel> value) => HookRulerList();
+        /// <summary>剔除配置里的 null 规则</summary>
+        public void RemoveNullRulers()
+        {
+            if (RulerList is null)
+            {
+                RulerList = new BindingList<RulerModel>();
+                return;
+            }
+            for (int i = RulerList.Count - 1; i >= 0; i--)
+                if (RulerList[i] is null) RulerList.RemoveAt(i);
+        }
+
+        partial void OnRulerListChanged(BindingList<RulerModel> value)
+        {
+            // 与站点集合同理：剔除 null 元素，避免后续遍历抛 NullReferenceException
+            if (value is null)
+            {
+                RulerList = new BindingList<RulerModel>();
+                return;
+            }
+            for (int i = value.Count - 1; i >= 0; i--)
+                if (value[i] is null) value.RemoveAt(i);
+            HookRulerList();
+        }
 
         // 字节序修改后立刻作用到已创建的从站
         partial void OnEndianChanged(NModbus.Extensions.EnumEndian value) => Slave?.SetEndian(value);
@@ -657,6 +778,23 @@ namespace 通用模拟器
         {
             // 后台 DoWork 会写 CanEdit，UI 可能同时增删规则；用快照避免枚举时集合被修改
             foreach (var ruler in RulerList.ToArray()) ruler.CanEdit = value;
+            // 规则右键菜单（复制/删除/重复）同样依赖 CanEdit，必须显式刷新
+            NetworkConfigModel.NotifyOnUIThread(NotifyEditCommandsChanged);
+        }
+
+        /// <summary>
+        /// 刷新与“可编辑”状态相关的规则命令：RelayCommand 的 CanExecute 不会随 CanEdit 自动刷新，
+        /// 运行中右键菜单仍显示“可删除”，点击后才会被静默忽略。
+        /// </summary>
+        public void NotifyEditCommandsChanged()
+        {
+            AddRulerCommand.NotifyCanExecuteChanged();
+            RemoverRulerCommand.NotifyCanExecuteChanged();
+            DuplicateRulerCommand.NotifyCanExecuteChanged();
+            CopyRulerCommand.NotifyCanExecuteChanged();
+            PasteRulerCommand.NotifyCanExecuteChanged();
+            MoveRulerUpCommand.NotifyCanExecuteChanged();
+            MoveRulerDownCommand.NotifyCanExecuteChanged();
         }
 
         public void Dispose()
@@ -1118,6 +1256,28 @@ namespace 通用模拟器
         static int WordCount(EnumDataType type) =>
             type is EnumDataType.Int32 or EnumDataType.UInt32 or EnumDataType.Float ? 2 : 1;
 
+        /// <summary>参数必须是有限数值：NaN/Infinity 会被写进寄存器，并永久污染伺服流量泵的滤波状态</summary>
+        static bool AllFinite(params double[] values)
+            => values.All(v => !double.IsNaN(v) && !double.IsInfinity(v));
+
+        // 浮点→整型：直接强转是 unchecked 转换，超范围会静默回绕（40000 → Int16 变成 -25536），
+        // 这里统一做饱和截断；NaN 归零，避免把非法值写进从站
+        static short ToInt16Value(double v) => double.IsNaN(v) ? (short)0
+            : v <= short.MinValue ? short.MinValue
+            : v >= short.MaxValue ? short.MaxValue : (short)v;
+        static ushort ToUInt16Value(double v) => double.IsNaN(v) ? (ushort)0
+            : v <= 0 ? (ushort)0
+            : v >= ushort.MaxValue ? ushort.MaxValue : (ushort)v;
+        static int ToInt32Value(double v) => double.IsNaN(v) ? 0
+            : v <= int.MinValue ? int.MinValue
+            : v >= int.MaxValue ? int.MaxValue : (int)v;
+        static uint ToUInt32Value(double v) => double.IsNaN(v) ? 0u
+            : v <= 0 ? 0u
+            : v >= uint.MaxValue ? uint.MaxValue : (uint)v;
+        static float ToFloatValue(double v) => double.IsNaN(v) ? 0f
+            : v >= float.MaxValue ? float.MaxValue
+            : v <= float.MinValue ? float.MinValue : (float)v;
+
         /// <summary>校验规则参数，返回错误信息（null 表示合法）</summary>
         public string? Validate()
         {
@@ -1129,19 +1289,27 @@ namespace 通用模拟器
                 if (addrs.Any(a => a < 0 || a > 65535)) return $"SCG650「{Name}」位地址超出 0~65535";
                 if (addrs.Distinct().Count() != addrs.Length) return $"SCG650「{Name}」四个位地址不能重复";
                 if (ScgTickLimit < 1 || ScgTickLimit > 1000000) return $"SCG650「{Name}」Tick 上限 {ScgTickLimit} 超出 1~1000000";
-                if (double.IsNaN(ScgOkProbability) || ScgOkProbability < 0 || ScgOkProbability > 100)
+                // 概率只在“随机”模式下生效：指定 OK/NG 时界面已隐藏该字段，
+                // 再校验它会导致“界面无法修改、规则永远不工作”
+                if (ScgResultMode == EnumScg650ResultMode.Random &&
+                    (double.IsNaN(ScgOkProbability) || ScgOkProbability < 0 || ScgOkProbability > 100))
                     return $"SCG650「{Name}」OK 概率 {ScgOkProbability} 超出 0~100";
                 return null;
             }
 
             if (RulerType == EnumRulerType.ValueCopy)
             {
+                //“不写输出”时本规则不写任何值，无需校验（否则会出现“字段根本不影响写入却被判非法”）
+                if (noWrite) return null;
                 //值拷贝：源校验（固定值源无需地址/从站，仅校验字符串可按目标类型解析）
                 bool sourceIsFixed = PumpInputSource == EnumPumpInputSource.FixedValue;
+                if (!AllFinite(Scale, Offset, CopySourceScale, CopySourceOffset, CopyTargetScale, CopyTargetOffset))
+                    return $"值拷贝「{Name}」缩放/偏置必须是有限数值";
                 if (sourceIsFixed)
                 {
                     if (DataType == EnumDataType.String) return $"值拷贝「{Name}」目标数据类型不能为 String";
-                    if (!TryParseFixedValue(FixedValueText, DataType, out _))
+                    if (!TryParseFixedValue(FixedValueText, DataType, out var fixedValue)
+                        || double.IsNaN(fixedValue) || double.IsInfinity(fixedValue))
                         return $"值拷贝「{Name}」固定值「{FixedValueText}」无法按目标类型「{DataType}」解析";
                 }
                 else
@@ -1155,30 +1323,29 @@ namespace 通用模拟器
                 if (!sourceIsFixed && InputAddress + SourceLength * WordCount(InputDataType) > 65536)
                     return $"值拷贝「{Name}」源地址范围超出 65535";
 
-                //目标校验："不写输出"时不拷贝，跳过；源数量>1 时目标数量不生效，不校验
-                if (!noWrite)
+                //目标校验：源数量>1 时目标数量不生效，不校验
+                if (StartAddress < 0 || StartAddress > 65535) return $"值拷贝「{Name}」目标地址 {StartAddress} 超出 0~65535";
+                if (DataType == EnumDataType.String) return $"值拷贝「{Name}」目标数据类型不能为 String";
+                if (SourceLength <= 1)
                 {
-                    if (StartAddress < 0 || StartAddress > 65535) return $"值拷贝「{Name}」目标地址 {StartAddress} 超出 0~65535";
-                    if (DataType == EnumDataType.String) return $"值拷贝「{Name}」目标数据类型不能为 String";
-                    if (SourceLength <= 1)
-                    {
-                        //目标数量 0=不拷贝、1~2000=有效
-                        if (Length < 0 || Length > 2000) return $"值拷贝「{Name}」目标数量 {Length} 超出 0~2000";
-                        if (Length > 0 && StartAddress + Length * WordCount(DataType) > 65536) return $"值拷贝「{Name}」目标地址范围超出 65535";
-                    }
-                    else
-                    {
-                        //多对多：按源数量写，校验目标地址+源数量范围
-                        if (StartAddress + SourceLength * WordCount(DataType) > 65536) return $"值拷贝「{Name}」目标地址范围超出 65535";
-                    }
-                    if (PumpOutputTarget == EnumPumpOutputTarget.OtherStation && (TargetNetworkId == Guid.Empty || TargetStationId == Guid.Empty))
-                        return $"值拷贝「{Name}」未选择目标网络或从站";
+                    //目标数量 0=不拷贝、1~2000=有效
+                    if (Length < 0 || Length > 2000) return $"值拷贝「{Name}」目标数量 {Length} 超出 0~2000";
+                    if (Length > 0 && StartAddress + Length * WordCount(DataType) > 65536) return $"值拷贝「{Name}」目标地址范围超出 65535";
                 }
+                else
+                {
+                    //多对多：按源数量写，校验目标地址+源数量范围
+                    if (StartAddress + SourceLength * WordCount(DataType) > 65536) return $"值拷贝「{Name}」目标地址范围超出 65535";
+                }
+                if (PumpOutputTarget == EnumPumpOutputTarget.OtherStation && (TargetNetworkId == Guid.Empty || TargetStationId == Guid.Empty))
+                    return $"值拷贝「{Name}」未选择目标网络或从站";
                 return null;
             }
 
             // 生成随机数 / 伺服流量泵：输出地址相关校验（"不写输出"时跳过）
             bool writeOutput = PumpOutputTarget != EnumPumpOutputTarget.None;
+            if (!AllFinite(Scale, Offset, InputScale, InputOffset, OutputScale, OutputOffset))
+                return $"规则「{Name}」缩放/偏置必须是有限数值";
             if (writeOutput)
             {
                 if (StartAddress < 0 || StartAddress > 65535) return $"规则「{Name}」输出起始地址 {StartAddress} 超出 0~65535";
@@ -1190,11 +1357,17 @@ namespace 通用模拟器
 
             if (RulerType != EnumRulerType.ServoFlowPump) return null;
 
+            if (PumpInputSource == EnumPumpInputSource.FixedValue)
+                return $"伺服流量泵「{Name}」输入来源不支持固定值";
             if (InputAddress < 0 || InputAddress > 65535) return $"伺服流量泵「{Name}」输入地址 {InputAddress} 超出 0~65535";
+            // 32 位/浮点输入占 2 个寄存器：只校验起始地址会放过越界，运行期读不到数据只能按 0 处理
+            if (InputAddress + WordCount(InputDataType) > 65536) return $"伺服流量泵「{Name}」输入地址范围超出 65535";
             if (InputDataType == EnumDataType.String) return $"伺服流量泵「{Name}」输入数据类型不能为 String";
             if (writeOutput && DataType == EnumDataType.String) return $"伺服流量泵「{Name}」输出数据类型不能为 String";
             if (PumpInputSource == EnumPumpInputSource.OtherStation && (InputNetworkId == Guid.Empty || InputStationId == Guid.Empty))
                 return $"伺服流量泵「{Name}」未选择输入源网络或从站";
+            if (!AllFinite(CommandLow, CommandHigh, OutputLow, OutputHigh, TimeConstant))
+                return $"伺服流量泵「{Name}」量程参数必须是有限数值";
             if (CommandHigh <= CommandLow) return $"伺服流量泵「{Name}」指令上限必须大于下限";
             if (double.IsNaN(LagTime) || double.IsInfinity(LagTime) || LagTime < 0 || LagTime > 3600)
                 return $"伺服流量泵「{Name}」滞后时间 {LagTime} 超出 0~3600 秒";
@@ -1292,11 +1465,18 @@ namespace 通用模拟器
             if (PumpInputSource == EnumPumpInputSource.OtherStation)
             {
                 IModbusSlave? inputSlave = RuleRuntime.ResolveSlave?.Invoke(InputNetworkId, InputStationId);
-                raw = inputSlave is null ? 0 : ReadInputValue(inputSlave);
+                if (inputSlave is null)
+                {
+                    //输入源不可用（未启动/已停止/跨网络未连接）：跳过本次计算，
+                    //否则会按 0 输入算出一个合法输出，污染下游设备
+                    AppLogger.Warning($"伺服流量泵「{Name}」输入源从站不可用，已跳过本次计算", nameof(WritePumpData));
+                    return;
+                }
+                if (!TryReadInputValue(inputSlave, out raw)) return;
             }
             else
             {
-                raw = ReadInputValue(localSlave);
+                if (!TryReadInputValue(localSlave, out raw)) return;
             }
             double inValue = raw * InputScale + InputOffset;
 
@@ -1354,9 +1534,14 @@ namespace 通用模拟器
             WriteScalar(target, systemValue * OutputScale + OutputOffset);
         }
 
-        /// <summary>从本站从站的数据存储读取输入值，字节序按本站从站设置还原</summary>
-        double ReadInputValue(IModbusSlave slave)
+        /// <summary>
+        /// 从从站的数据存储读取输入值，字节序按从站自身设置还原。
+        /// 读取失败（地址越界、寄存器区不可用、从站已释放）时返回 false，
+        /// 调用方必须跳过本次计算，而不是把 0 当成真实输入（0 会被量程映射成合法输出，污染下游设备）。
+        /// </summary>
+        bool TryReadInputValue(IModbusSlave slave, out double value)
         {
+            value = 0;
             try
             {
                 var endian = slave.GetEndian();
@@ -1365,16 +1550,18 @@ namespace 通用模拟器
                     var bits = InputRegisterType == EnumRegisterType.ReadOnly
                         ? slave.DataStore.CoilInputs.ReadPoints((ushort)InputAddress, 1)
                         : slave.DataStore.CoilDiscretes.ReadPoints((ushort)InputAddress, 1);
-                    return bits.Length > 0 && bits[0] ? 1.0 : 0.0;
+                    if (bits.Length < 1) return false;
+                    value = bits[0] ? 1.0 : 0.0;
+                    return true;
                 }
 
                 int words = InputDataType is EnumDataType.Int32 or EnumDataType.UInt32 or EnumDataType.Float ? 2 : 1;
                 var raw = InputRegisterType == EnumRegisterType.ReadOnly
                     ? slave.DataStore.InputRegisters.ReadPoints((ushort)InputAddress, (ushort)words)
                     : slave.DataStore.HoldingRegisters.ReadPoints((ushort)InputAddress, (ushort)words);
-                if (raw.Length < words) return 0;
+                if (raw.Length < words) return false;
 
-                return InputDataType switch
+                value = InputDataType switch
                 {
                     EnumDataType.UInt16 => raw.ToTargetEndian(endian)[0],
                     EnumDataType.Int16 => raw.ToTargetEndian(endian).ToInt16()[0],
@@ -1383,19 +1570,22 @@ namespace 通用模拟器
                     EnumDataType.Float => raw.ToUInt32().ToTargetEndian(endian).ToFloat()[0],
                     _ => 0
                 };
+                return true;
             }
             catch (Exception ex)
             {
                 AppLogger.Exception($"伺服流量泵「{Name}」读取输入失败", ex);
-                return 0;
+                return false;
             }
         }
 
-        /// <summary>通用多值读取：按给定寄存器区/类型/起始地址读取 count 个值，字节序跟随来源从站</summary>
-        double[] ReadValues(IModbusSlave slave, EnumRegisterType regType, EnumDataType dataType, int address, int count)
+        /// <summary>
+        /// 通用多值读取：按给定寄存器区/类型/起始地址读取 count 个值，字节序跟随来源从站。
+        /// 读取失败或数据不足时返回 null（调用方应跳过本次拷贝，而不是写入 0）。
+        /// </summary>
+        double[]? ReadValues(IModbusSlave slave, EnumRegisterType regType, EnumDataType dataType, int address, int count)
         {
-            var result = new double[count];
-            if (count <= 0) return result;
+            if (count <= 0) return null;
             try
             {
                 var endian = slave.GetEndian();
@@ -1404,51 +1594,55 @@ namespace 通用模拟器
                     var bits = regType == EnumRegisterType.ReadOnly
                         ? slave.DataStore.CoilInputs.ReadPoints((ushort)address, (ushort)count)
                         : slave.DataStore.CoilDiscretes.ReadPoints((ushort)address, (ushort)count);
-                    for (int i = 0; i < count && i < bits.Length; i++) result[i] = bits[i] ? 1.0 : 0.0;
-                    return result;
+                    if (bits.Length < count) return null;
+                    var boolResult = new double[count];
+                    for (int i = 0; i < count; i++) boolResult[i] = bits[i] ? 1.0 : 0.0;
+                    return boolResult;
                 }
 
                 int words = dataType is EnumDataType.Int32 or EnumDataType.UInt32 or EnumDataType.Float ? 2 : 1;
                 var raw = regType == EnumRegisterType.ReadOnly
                     ? slave.DataStore.InputRegisters.ReadPoints((ushort)address, (ushort)(count * words))
                     : slave.DataStore.HoldingRegisters.ReadPoints((ushort)address, (ushort)(count * words));
-                int available = raw.Length / words;
-                if (available <= 0) return result;
+                // 数据不足：少写几个寄存器会让目标数据错位，必须整体放弃本次拷贝
+                if (raw.Length < count * words) return null;
 
+                var result = new double[count];
                 var targetEndian = raw.ToTargetEndian(endian);
                 if (dataType == EnumDataType.UInt16)
                 {
-                    for (int i = 0; i < count && i < available; i++) result[i] = targetEndian[i];
+                    for (int i = 0; i < count; i++) result[i] = targetEndian[i];
                 }
                 else if (dataType == EnumDataType.Int16)
                 {
                     var conv = targetEndian.ToInt16();
-                    for (int i = 0; i < count && i < available; i++) result[i] = conv[i];
+                    for (int i = 0; i < count; i++) result[i] = conv[i];
                 }
                 else
                 {
                     var u32 = raw.ToUInt32().ToTargetEndian(endian);
                     if (dataType == EnumDataType.UInt32)
                     {
-                        for (int i = 0; i < count && i < available; i++) result[i] = u32[i];
+                        for (int i = 0; i < count; i++) result[i] = u32[i];
                     }
                     else if (dataType == EnumDataType.Int32)
                     {
                         var conv = u32.ToInt32();
-                        for (int i = 0; i < count && i < available; i++) result[i] = conv[i];
+                        for (int i = 0; i < count; i++) result[i] = conv[i];
                     }
                     else if (dataType == EnumDataType.Float)
                     {
                         var conv = u32.ToFloat();
-                        for (int i = 0; i < count && i < available; i++) result[i] = conv[i];
+                        for (int i = 0; i < count; i++) result[i] = conv[i];
                     }
                 }
+                return result;
             }
             catch (Exception ex)
             {
                 AppLogger.Exception($"值拷贝「{Name}」读取失败", ex);
+                return null;
             }
-            return result;
         }
 
         /// <summary>
@@ -1491,35 +1685,35 @@ namespace 通用模拟器
                 case EnumDataType.Int16:
                     {
                         var data = new short[count];
-                        for (int i = 0; i < count; i++) data[i] = (Int16)values[i];
+                        for (int i = 0; i < count; i++) data[i] = ToInt16Value(values[i]);
                         if (readOnly) slave.WriteInt16R(address, data); else slave.WriteInt16RW(address, data);
                         return;
                     }
                 case EnumDataType.UInt16:
                     {
                         var data = new ushort[count];
-                        for (int i = 0; i < count; i++) data[i] = (UInt16)Math.Max(0, values[i]);
+                        for (int i = 0; i < count; i++) data[i] = ToUInt16Value(values[i]);
                         if (readOnly) slave.WriteUInt16R(address, data); else slave.WriteUInt16RW(address, data);
                         return;
                     }
                 case EnumDataType.Int32:
                     {
                         var data = new int[count];
-                        for (int i = 0; i < count; i++) data[i] = (Int32)values[i];
+                        for (int i = 0; i < count; i++) data[i] = ToInt32Value(values[i]);
                         if (readOnly) slave.WriteInt32R(address, data); else slave.WriteInt32RW(address, data);
                         return;
                     }
                 case EnumDataType.UInt32:
                     {
                         var data = new uint[count];
-                        for (int i = 0; i < count; i++) data[i] = (UInt32)Math.Max(0, values[i]);
+                        for (int i = 0; i < count; i++) data[i] = ToUInt32Value(values[i]);
                         if (readOnly) slave.WriteUInt32R(address, data); else slave.WriteUInt32RW(address, data);
                         return;
                     }
                 case EnumDataType.Float:
                     {
                         var data = new float[count];
-                        for (int i = 0; i < count; i++) data[i] = (float)values[i];
+                        for (int i = 0; i < count; i++) data[i] = ToFloatValue(values[i]);
                         if (readOnly) slave.WriteFloatR(address, data); else slave.WriteFloatRW(address, data);
                         return;
                     }
@@ -1571,7 +1765,14 @@ namespace 通用模拟器
             }
             else
             {
-                source = ReadValues(sourceSlave!, InputRegisterType, InputDataType, InputAddress, srcCount);
+                var read = ReadValues(sourceSlave!, InputRegisterType, InputDataType, InputAddress, srcCount);
+                // 读取失败/数据不足：跳过本次写入。写成 0 会把源数据错误地覆盖到目标区
+                if (read is null)
+                {
+                    AppLogger.Warning($"值拷贝「{Name}」源数据读取失败或长度不足，已跳过本次写入", nameof(WriteValueCopyData));
+                    return;
+                }
+                source = read;
             }
             for (int i = 0; i < source.Length; i++) source[i] = source[i] * CopySourceScale + CopySourceOffset;
 
@@ -1613,35 +1814,35 @@ namespace 通用模拟器
                 case EnumDataType.Int16:
                     {
                         var data = new short[count];
-                        for (int i = 0; i < count; i++) data[i] = (Int16)value;
+                        for (int i = 0; i < count; i++) data[i] = ToInt16Value(value);
                         if (readOnly) slave.WriteInt16R(addr, data); else slave.WriteInt16RW(addr, data);
                         return;
                     }
                 case EnumDataType.UInt16:
                     {
                         var data = new ushort[count];
-                        for (int i = 0; i < count; i++) data[i] = (UInt16)Math.Max(0, value);
+                        for (int i = 0; i < count; i++) data[i] = ToUInt16Value(value);
                         if (readOnly) slave.WriteUInt16R(addr, data); else slave.WriteUInt16RW(addr, data);
                         return;
                     }
                 case EnumDataType.Int32:
                     {
                         var data = new int[count];
-                        for (int i = 0; i < count; i++) data[i] = (Int32)value;
+                        for (int i = 0; i < count; i++) data[i] = ToInt32Value(value);
                         if (readOnly) slave.WriteInt32R(addr, data); else slave.WriteInt32RW(addr, data);
                         return;
                     }
                 case EnumDataType.UInt32:
                     {
                         var data = new uint[count];
-                        for (int i = 0; i < count; i++) data[i] = (UInt32)Math.Max(0, value);
+                        for (int i = 0; i < count; i++) data[i] = ToUInt32Value(value);
                         if (readOnly) slave.WriteUInt32R(addr, data); else slave.WriteUInt32RW(addr, data);
                         return;
                     }
                 case EnumDataType.Float:
                     {
                         var data = new float[count];
-                        for (int i = 0; i < count; i++) data[i] = (float)value;
+                        for (int i = 0; i < count; i++) data[i] = ToFloatValue(value);
                         if (readOnly) slave.WriteFloatR(addr, data); else slave.WriteFloatRW(addr, data);
                         return;
                     }
@@ -1703,35 +1904,35 @@ namespace 通用模拟器
                 case EnumDataType.Int16:
                     {
                         var data = new short[len];
-                        for (int i = 0; i < len; i++) data[i] = (Int16)(random.NextDouble() * Scale + Offset);
+                        for (int i = 0; i < len; i++) data[i] = ToInt16Value(random.NextDouble() * Scale + Offset);
                         if (readOnly) slave.WriteInt16R(addr, data); else slave.WriteInt16RW(addr, data);
                         return;
                     }
                 case EnumDataType.UInt16:
                     {
                         var data = new ushort[len];
-                        for (int i = 0; i < len; i++) data[i] = (UInt16)Math.Max(0, random.NextDouble() * Scale + Offset);
+                        for (int i = 0; i < len; i++) data[i] = ToUInt16Value(random.NextDouble() * Scale + Offset);
                         if (readOnly) slave.WriteUInt16R(addr, data); else slave.WriteUInt16RW(addr, data);
                         return;
                     }
                 case EnumDataType.Int32:
                     {
                         var data = new int[len];
-                        for (int i = 0; i < len; i++) data[i] = (Int32)(random.NextDouble() * Scale + Offset);
+                        for (int i = 0; i < len; i++) data[i] = ToInt32Value(random.NextDouble() * Scale + Offset);
                         if (readOnly) slave.WriteInt32R(addr, data); else slave.WriteInt32RW(addr, data);
                         return;
                     }
                 case EnumDataType.UInt32:
                     {
                         var data = new uint[len];
-                        for (int i = 0; i < len; i++) data[i] = (UInt32)Math.Max(0, random.NextDouble() * Scale + Offset);
+                        for (int i = 0; i < len; i++) data[i] = ToUInt32Value(random.NextDouble() * Scale + Offset);
                         if (readOnly) slave.WriteUInt32R(addr, data); else slave.WriteUInt32RW(addr, data);
                         return;
                     }
                 case EnumDataType.Float:
                     {
                         var data = new float[len];
-                        for (int i = 0; i < len; i++) data[i] = (float)(random.NextDouble() * Scale + Offset);
+                        for (int i = 0; i < len; i++) data[i] = ToFloatValue(random.NextDouble() * Scale + Offset);
                         if (readOnly) slave.WriteFloatR(addr, data); else slave.WriteFloatRW(addr, data);
                         return;
                     }

@@ -77,8 +77,10 @@ namespace 通用模拟器
         }
 
         /// <summary>
-        /// 批量复制站点时重映射引用：副本规则里“指向同批被复制站点”的引用改指副本站点，
-        /// 否则复制出的站点仍指向原站点，原站点删除后引用即悬空。
+        /// 批量复制/粘贴站点时重映射引用：副本规则里“指向同批被复制站点”的引用改指副本，
+        /// 并把网络改写为副本所在网络——跨网络粘贴时原引用仍指向源网络，
+        /// 只改站点 Id 会造成“网络 A + 站点 B 副本”的错配，规则运行时解析不到目标。
+        /// 不在同批里的引用保持不变（外部对象未被复制，引用依然有效）。
         /// </summary>
         public static void RemapBatchStationRefs(IEnumerable<StationInformationModel> copies,
             Guid networkId, IReadOnlyDictionary<Guid, Guid> stationIdMap)
@@ -89,10 +91,16 @@ namespace 通用模拟器
                 foreach (var ruler in copy.RulerList)
                 {
                     if (ruler is null) continue;
-                    if (ruler.TargetNetworkId == networkId && stationIdMap.TryGetValue(ruler.TargetStationId, out var tNew))
+                    if (stationIdMap.TryGetValue(ruler.TargetStationId, out var tNew))
+                    {
                         ruler.TargetStationId = tNew;
-                    if (ruler.InputNetworkId == networkId && stationIdMap.TryGetValue(ruler.InputStationId, out var iNew))
+                        ruler.TargetNetworkId = networkId;
+                    }
+                    if (stationIdMap.TryGetValue(ruler.InputStationId, out var iNew))
+                    {
                         ruler.InputStationId = iNew;
+                        ruler.InputNetworkId = networkId;
+                    }
                 }
             }
         }

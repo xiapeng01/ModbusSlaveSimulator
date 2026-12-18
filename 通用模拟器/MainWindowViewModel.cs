@@ -316,7 +316,19 @@ namespace 通用模拟器
             try { Task.WaitAll(oldTasks, TimeSpan.FromSeconds(2)); } catch { }
             // 任务都已退出才释放 CTS：仍有任务在跑时提前释放，
             // 会让 DoWork 里 Task.Delay 注册取消回调抛 ObjectDisposedException
-            try { if (oldTasks.All(t => t.IsCompleted)) source.Dispose(); } catch { }
+            if (oldTasks.All(t => t.IsCompleted))
+            {
+                try { source.Dispose(); } catch { }
+            }
+            else
+            {
+                // 超时未退出：CTS 延后到任务真正结束再释放，否则这里释放会让后台任务抛
+                // ObjectDisposedException，而永远不释放又会泄漏等待句柄
+                _ = Task.WhenAll(oldTasks).ContinueWith(_ =>
+                {
+                    try { source.Dispose(); } catch { }
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
 
         public MainWindowViewModel()
@@ -503,14 +515,21 @@ namespace 通用模拟器
             RemoveNetworkCommand.NotifyCanExecuteChanged();
             ImportCommand.NotifyCanExecuteChanged();
             DuplicateNetworkCommand.NotifyCanExecuteChanged();
+            CopyNetworkCommand.NotifyCanExecuteChanged();
             MoveNetworkUpCommand.NotifyCanExecuteChanged();
             MoveNetworkDownCommand.NotifyCanExecuteChanged();
             PasteNetworkCommand.NotifyCanExecuteChanged();
-            // 站点/规则的粘贴可用状态取决于 CanEdit，启停后同步刷新
+            // 站点/规则的复制/删除/重复/粘贴都依赖各自模型的 CanEdit，启停后必须同步刷新，
+            // 否则右键菜单在运行中仍显示为可用
             foreach (var n in NetworkList.ToArray())
             {
                 n.NotifyPasteCommandsChanged();
-                foreach (var s in n.StationList.ToArray()) s.NotifyPasteCommandsChanged();
+                n.NotifyEditCommandsChanged();
+                foreach (var s in n.StationList.ToArray())
+                {
+                    s.NotifyPasteCommandsChanged();
+                    s.NotifyEditCommandsChanged();
+                }
             }
         }
 
@@ -671,6 +690,8 @@ namespace 通用模拟器
                     foreach (var item in list)
                     {
                         if (item is null) continue;
+                        // 剔除 null 站点/规则，避免后续遍历抛 NullReferenceException
+                        item.RemoveNullItems();
                         NetworkList.Add(item);
                     }
                 }
@@ -698,6 +719,11 @@ namespace 通用模拟器
         void EnsureIds(IEnumerable<NetworkConfigModel> list)
         {
             var all = list.ToList();
+
+            // 先剔除 null 站点/规则：这些空元素会让后续遍历抛 NullReferenceException，
+            // 手改过的 JSON 或导入的异常数据都可能带进来
+            foreach (var network in all)
+                network?.RemoveNullItems();
 
             // 第一步：记录改写前的 (网络 Id, 站点 Id) → 站点对象。
             // 重复 GUID 时同一键可能对应多个对象，因此保留列表，供后面按“引用实际指向谁”解析
@@ -821,7 +847,9 @@ namespace 通用模拟器
             {
                 var networks = RuleRuntime.Networks;
                 var stations = RuleRuntime.Stations;
-                var networkList = NetworkList.ToArray();
+                // 配置里可能混入 null 元素（手改 JSON / 导入异常数据）：
+                // 直接遍历会在启动时抛 NullReferenceException，整个程序起不来
+                var networkList = NetworkList.ToArray().Where(n => n is not null).ToArray();
 
                 // 原地更新选项对象，保持引用稳定，避免 SelectedItem 因对象重建而丢失
                 var networkIds = new HashSet<Guid>();
@@ -843,6 +871,7 @@ namespace 通用模拟器
                 {
                     foreach (var station in network.StationList.ToArray())
                     {
+                        if (station is null) continue;
                         stationIds.Add(station.Id);
                         var opt = stations.FirstOrDefault(o => o.StationId == station.Id);
                         var display = $"{station.StationNo} ({station.Name})";
@@ -879,8 +908,11 @@ namespace 通用模拟器
                 // 配置加载/列表变化后，按 Guid 重新关联下拉选择
                 foreach (var network in networkList)
                     foreach (var station in network.StationList.ToArray())
+                    {
+                        if (station is null) continue;
                         foreach (var ruler in station.RulerList.ToArray())
-                            ruler.SyncTargetOptions();
+                            if (ruler is not null) ruler.SyncTargetOptions();
+                    }
             }
             finally { refreshingStationTargets = false; }
         }

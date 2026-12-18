@@ -16,17 +16,36 @@ namespace 通用模拟器
         {
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, content);
+            // 唯一临时名：并发写入或上次残留的 .tmp 不会互相覆盖
+            var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                // 同卷内 Move(overwrite) 是原子替换，不会出现“目标已被截断但内容未写完”的中间态
-                File.Move(tmp, path, overwrite: true);
+                File.WriteAllText(tmp, content);
+                try
+                {
+                    // 同卷内 Move(overwrite) 是原子替换，不会出现“目标已被截断但内容未写完”的中间态
+                    File.Move(tmp, path, overwrite: true);
+                    return;
+                }
+                catch (Exception moveError)
+                {
+                    // 兜底：目标可能被其它程序占用（如记事本打开）。
+                    // 绝不能先 Delete(path) 再 Move——替换失败时原配置已被删掉，直接丢失用户数据。
+                    // 这里退化为复制覆盖，失败时原文件仍然存在，异常照常抛出给调用方。
+                    try
+                    {
+                        File.Copy(tmp, path, overwrite: true);
+                    }
+                    catch
+                    {
+                        throw new IOException($"替换配置文件失败：{moveError.Message}", moveError);
+                    }
+                }
             }
-            catch
+            finally
             {
-                File.Delete(path);
-                File.Move(tmp, path);
+                // 临时文件必须清理：残留会在配置目录里堆积
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
         }
     }

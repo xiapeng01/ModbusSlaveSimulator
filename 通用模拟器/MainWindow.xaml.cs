@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Shell;
 
 namespace 通用模拟器
@@ -105,6 +106,9 @@ namespace 通用模拟器
             if (e.Cancel) return;
             if (DataContext is MainWindowViewModel vm)
             {
+                // 保存前先提交所有输入框的绑定值：用户改完直接点关闭时焦点不会离开输入框，
+                // 绑定还没写回数据源，保存下来的是旧值（改过的配置会“丢失”）
+                CommitPendingInput();
                 try { vm.SaveSetting(); }
                 catch (Exception ex)
                 {
@@ -115,6 +119,50 @@ namespace 通用模拟器
                 }
                 vm.Dispose();      // 保存成功后再停止并释放网络资源
             }
+        }
+
+        /// <summary>遍历可视树，把输入控件当前显示的值强制写回绑定源</summary>
+        void CommitPendingInput()
+        {
+            try { CommitPendingInput(this); }
+            catch (Exception ex) { AppLogger.Exception("提交输入框绑定值失败", ex); }
+        }
+
+        static void CommitPendingInput(DependencyObject root)
+        {
+            switch (root)
+            {
+                case TextBox tb:
+                    {
+                        var expr = tb.GetBindingExpression(TextBox.TextProperty);
+                        if (expr is not null) { try { expr.UpdateSource(); } catch { } }
+                        break;
+                    }
+                case PasswordBox:
+                    {
+                        // PasswordBox.Password 不是依赖属性，无法用绑定表达式提交，跳过
+                        break;
+                    }
+                case ComboBox cb:
+                    {
+                        var expr = cb.GetBindingExpression(ComboBox.SelectedValueProperty)
+                                ?? cb.GetBindingExpression(ComboBox.SelectedItemProperty)
+                                ?? cb.GetBindingExpression(ComboBox.TextProperty);
+                        if (expr is not null) { try { expr.UpdateSource(); } catch { } }
+                        break;
+                    }
+                case Slider sl:
+                    {
+                        var expr = sl.GetBindingExpression(Slider.ValueProperty);
+                        if (expr is not null) { try { expr.UpdateSource(); } catch { } }
+                        break;
+                    }
+            }
+
+            if (root is not System.Windows.Media.Visual and not System.Windows.Media.Media3D.Visual3D) return;
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+                CommitPendingInput(VisualTreeHelper.GetChild(root, i));
         }
 
         private void Minimize_Click(object sender, RoutedEventArgs e)
