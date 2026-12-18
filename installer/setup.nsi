@@ -7,6 +7,7 @@
 ;    /DOUTFILE=<安装包输出路径>
 ;    /DICON_FILE=<图标 .ico 路径>      可选，缺省用 NSIS 默认图标
 ;    /DLICENSE_FILE=<许可协议 .txt>    可选，缺省不显示许可页面
+;    /DINSTALL_KIND=FD|SC              安装包种类：FD=不含运行时，SC=自带运行时
 ; 升级安装时会自动备份并还原用户配置 Setting.json
 ;==============================================================================
 
@@ -21,6 +22,9 @@ Unicode true
 !endif
 !ifndef OUTFILE
     !define OUTFILE "..\Modbus从站模拟器-Setup.exe"
+!endif
+!ifndef INSTALL_KIND
+    !define INSTALL_KIND "FD"
 !endif
 
 
@@ -86,11 +90,17 @@ Function .onInit
     StrCmp $0 "" done                               ; 从未安装过
     IfFileExists "$0\uninst.exe" 0 done             ; 旧安装目录已丢失
     StrCpy $INSTDIR $0                              ; 沿用旧版本的安装目录
-    StrCmp $1 "${APP_VERSION}" done                 ; 同版本：直接覆盖安装
+    StrCmp $1 "${APP_VERSION}" done                 ; 同版本：直接覆盖安装（等待退出放在主安装节）
 
-    IfSilent +3                                     ; 静默模式下不弹窗，直接升级
-    MessageBox MB_YESNO|MB_ICONQUESTION "检测到已安装的 ${APP_NAME} $1。$\r$\n是否升级到 ${APP_VERSION}？" IDYES +2 IDNO +1
-    Abort
+    ; 静默模式（应用内自动升级）不询问，直接升级；交互模式先让用户确认
+    ${If} ${Silent}
+        Goto do_upgrade
+    ${EndIf}
+    MessageBox MB_YESNO|MB_ICONQUESTION "检测到已安装的 ${APP_NAME} $1。$\r$\n是否升级到 ${APP_VERSION}？" IDYES do_upgrade IDNO abort_install
+
+  do_upgrade:
+    ; 旧程序正在运行会锁住文件，卸载必然失败：先等它退出
+    Call WaitForAppExit
 
     ; 升级前备份旧配置（旧版本存在程序目录），装完由程序迁移到 %LOCALAPPDATA%
     IfFileExists "$0\Setting.json" 0 +2
@@ -99,11 +109,63 @@ Function .onInit
     DetailPrint "正在移除旧版本 $1 ..."
     ExecWait '"$0\uninst.exe" /S _?=$0' $2
     StrCmp $2 "0" +3                                ; 返回 0 表示卸载成功
+    ${If} ${Silent}
+        ; 静默模式无人可询问：记详情后继续，避免自动升级链条在此中断
+        DetailPrint "卸载旧版本失败（退出码 $2），继续安装。"
+        Goto done
+    ${EndIf}
     MessageBox MB_OK|MB_ICONSTOP "卸载旧版本失败（退出码 $2），安装已终止。"
     Abort
     DetailPrint "旧版本已移除。"
+    Goto done
+
+  abort_install:
+    Abort
 
 done:
+FunctionEnd
+
+;==============================================================================
+; 等待正在运行的旧程序退出
+;   旧程序会锁住 exe/dll，直接删除会失败（目录里会新旧混合）。
+;   自动升级时应用可能刚好在退出，因此先轮询等待，超时再强制结束。
+;==============================================================================
+Function WaitForAppExit
+    StrCpy $3 0
+  wait_loop:
+    ${If} $3 >= 30
+        DetailPrint "等待程序退出超时，继续尝试。"
+        Return
+    ${EndIf}
+    ; findstr 找不到该进程时返回 1，说明程序已退出
+    nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH /FO CSV | findstr /C:"${APP_EXE}"'
+    Pop $4                                          ; 退出码
+    Pop $5                                          ; 输出
+    ${If} $4 != 0
+        Return
+    ${EndIf}
+    ; 仍在运行：等满 10 秒后强制结束，避免安装被永久阻塞
+    ${If} $3 >= 10
+        DetailPrint "程序仍在运行，强制结束..."
+        nsExec::ExecToStack 'taskkill /IM ${APP_EXE} /F'
+        Pop $4
+        Pop $5
+        Sleep 1000
+        Return
+    ${EndIf}
+    Sleep 1000
+    IntOp $3 $3 + 1
+    Goto wait_loop
+FunctionEnd
+
+;==============================================================================
+; 安装成功后：静默模式（自动升级）自动拉起新版本
+;   交互式安装由安装向导的“运行”复选框负责，不在此重复启动
+;==============================================================================
+Function .onInstSuccess
+    ${If} ${Silent}
+        Exec '"$INSTDIR\${APP_EXE}"'
+    ${EndIf}
 FunctionEnd
 
 ;==============================================================================
@@ -112,6 +174,9 @@ FunctionEnd
 Section "主程序" SEC_MAIN
     SectionIn RO
     SetOutPath "$INSTDIR"
+
+    ; 覆盖安装前确保旧程序已退出（首次安装时这里立即返回，不浪费时间）
+    Call WaitForAppExit
 
     ; 发布产物（排除调试符号文件）
     File /r /x "*.pdb" "${PUBLISH_DIR}\*.*"
@@ -133,6 +198,9 @@ Section "主程序" SEC_MAIN
     WriteRegStr   HKLM "${UNINST_KEY}" "UninstallString"       '"$INSTDIR\uninst.exe"'
     WriteRegStr   HKLM "${UNINST_KEY}" "QuietUninstallString"  '"$INSTDIR\uninst.exe" /S'
     WriteRegStr   HKLM "${UNINST_KEY}" "DisplayIcon"           "$INSTDIR\${APP_EXE},0"
+    ; 安装包种类：FD=不含运行时 / SC=自带运行时。
+    ; 应用据此决定自动升级时下载哪个安装包（不写则由应用按目录内容自行判断）
+    WriteRegStr   HKLM "${UNINST_KEY}" "InstallKind"           "${INSTALL_KIND}"
     WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify"              1
     WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair"              1
     ${GetSize} "$INSTDIR" "/S=0K" $3 $4 $5

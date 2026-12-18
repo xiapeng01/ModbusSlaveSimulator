@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Windows;
 using Microsoft.Win32;
 using System.Windows.Threading;
@@ -29,6 +30,26 @@ namespace 通用模拟器
         [ObservableProperty][JsonIgnore] bool isMcpRunning;
         /// <summary>状态栏 MCP 按钮的提示文本（含端点/错误）。</summary>
         [ObservableProperty][JsonIgnore] string mcpStatusText = "MCP 服务：已关闭";
+
+        // ===== 自动更新 =====
+        /// <summary>状态栏更新按钮上的文字</summary>
+        [ObservableProperty][JsonIgnore] string updateStatusText = "检查更新";
+        /// <summary>版本检查状态（决定状态栏指示灯颜色）</summary>
+        [ObservableProperty][JsonIgnore] UpdateCheckState updateState = UpdateCheckState.Unknown;
+        /// <summary>是否存在可升级的新版本</summary>
+        [ObservableProperty][JsonIgnore] bool hasUpdate;
+        /// <summary>已是最新版本（状态栏指示灯用）</summary>
+        [ObservableProperty][JsonIgnore] bool isUpdateLatest;
+        /// <summary>未联网（状态栏指示灯用）</summary>
+        [ObservableProperty][JsonIgnore] bool isUpdateOffline;
+        /// <summary>最新版本号（文本）</summary>
+        [ObservableProperty][JsonIgnore] string? latestVersion;
+        /// <summary>正在检查更新（避免重复发起请求）</summary>
+        [ObservableProperty][JsonIgnore] bool isUpdateBusy;
+        /// <summary>启动时自动检查新版本</summary>
+        [ObservableProperty][JsonIgnore] bool updateAutoCheck = true;
+        /// <summary>发现新版本时自动弹窗提示</summary>
+        [ObservableProperty][JsonIgnore] bool updateAutoPrompt = true;
 
         public bool IsRunning => cts is not null;
         public bool IsStopped => cts is null;
@@ -289,9 +310,13 @@ namespace 通用模拟器
         readonly DispatcherTimer tickRefreshTimer;
         /// <summary>配置自动保存定时器：崩溃/断电会丢失只在关闭时落盘的配置</summary>
         readonly DispatcherTimer autoSaveTimer;
+        /// <summary>启动后延迟检查新版本：避免拖慢启动，也避免打断用户正在做的操作</summary>
+        readonly DispatcherTimer updateCheckTimer;
         static readonly TimeSpan TickRefreshInterval = TimeSpan.FromMilliseconds(200);
         /// <summary>配置自动保存间隔：30 秒一次，兼顾及时性与写盘开销</summary>
         static readonly TimeSpan AutoSaveInterval = TimeSpan.FromSeconds(30);
+        /// <summary>启动后多久开始检查新版本</summary>
+        static readonly TimeSpan UpdateCheckDelay = TimeSpan.FromSeconds(8);
 
         // 静态事件处理器需保存引用以便 Dispose 退订，避免已释放 VM 被静态根引用
         readonly EventHandler stationsChangedHandler;
@@ -306,6 +331,9 @@ namespace 通用模拟器
             tickRefreshTimer.Stop();
             autoSaveTimer.Stop();
             stationTargetsTimer?.Stop();
+            updateCheckTimer.Stop();
+            // 取消尚未完成的版本检查请求
+            try { updateCts?.Cancel(); } catch { }
             McpService?.Dispose();
 
             // 退订静态事件/委托：否则 VM 及其配置被静态根引用，释放后仍收到通知
@@ -412,6 +440,20 @@ namespace 通用模拟器
             autoSaveTimer = new DispatcherTimer { Interval = AutoSaveInterval };
             autoSaveTimer.Tick += (_, __) => AutoSaveTick();
             autoSaveTimer.Start();
+
+            // 自动更新设置（独立文件，不随配置导出）
+            updateSettings = UpdateSettings.Load();
+            updateAutoCheck = updateSettings.AutoCheck;
+            updateAutoPrompt = updateSettings.AutoPrompt;
+
+            // 启动后延迟检查新版本：联网状态与新版本提示都体现在状态栏，不打断用户
+            updateCheckTimer = new DispatcherTimer { Interval = UpdateCheckDelay };
+            updateCheckTimer.Tick += (_, __) =>
+            {
+                updateCheckTimer.Stop();
+                _ = CheckUpdateOnStartupAsync();
+            };
+            updateCheckTimer.Start();
 
             // MCP Server：按持久化设置自启动（失败只记日志，不影响主程序）
             McpService = new McpService(this);
@@ -1170,5 +1212,213 @@ namespace 通用模拟器
             if (target.RulerList.Contains(moving[^1])) target.SelectedRuler = moving[^1];
         }
 
+        #region 自动更新
+
+        /// <summary>自动更新的持久化设置</summary>
+        UpdateSettings updateSettings = new();
+        /// <summary>已定位到的最新版本信息（用于打开升级对话框）</summary>
+        UpdateInfo? pendingUpdate;
+        /// <summary>检查更新的取消令牌（与网络运行无关，单独管理）</summary>
+        CancellationTokenSource? updateCts;
+
+        partial void OnUpdateAutoCheckChanged(bool value)
+        {
+            if (updateSettings.AutoCheck == value) return;
+            updateSettings.AutoCheck = value;
+            updateSettings.Save();
+        }
+
+        partial void OnUpdateAutoPromptChanged(bool value)
+        {
+            if (updateSettings.AutoPrompt == value) return;
+            updateSettings.AutoPrompt = value;
+            updateSettings.Save();
+        }
+
+        /// <summary>状态栏按钮：已有新版本时直接打开升级对话框，否则重新检查</summary>
+        [RelayCommand]
+        async Task CheckUpdateAsync()
+        {
+            if (IsUpdateBusy) return;
+            if (HasUpdate && pendingUpdate is not null)
+            {
+                ShowUpdateWindow(pendingUpdate);
+                return;
+            }
+            await CheckUpdateCoreAsync(force: true);
+        }
+
+        /// <summary>启动后自动检查：受 24 小时间隔限制，避免每次启动都联网</summary>
+        [RelayCommand]
+        async Task CheckUpdateOnStartupAsync() => await CheckUpdateCoreAsync(force: false);
+
+        async Task CheckUpdateCoreAsync(bool force)
+        {
+            if (disposed) return;
+            if (IsUpdateBusy) return;
+
+            var settings = UpdateSettings.Load();
+            updateSettings = settings;
+            if (!force)
+            {
+                if (!settings.AutoCheck) return;
+                if (DateTime.Now - settings.LastCheckTime < UpdateSettings.CheckInterval) return;
+            }
+
+            IsUpdateBusy = true;
+            UpdateStatusText = "检查中…";
+            var cts = new CancellationTokenSource();
+            updateCts = cts;
+            try
+            {
+                var (state, info) = await UpdateService.CheckAsync(settings.PreferSelfContained, cts.Token);
+                if (disposed) return;
+
+                settings.LastCheckTime = DateTime.Now;
+                settings.Save();
+
+                ApplyUpdateState(state, info);
+
+                // 发现新版本：按设置决定是否自动弹窗
+                if (state == UpdateCheckState.UpdateAvailable && info is not null)
+                {
+                    pendingUpdate = info;
+                    LatestVersion = info.Version.ToString();
+                    var skipped = settings.SkippedVersion;
+                    if (settings.AutoPrompt && skipped != info.Version.ToString())
+                        ShowUpdateWindow(info);
+                }
+                else if (state != UpdateCheckState.UpdateAvailable)
+                {
+                    pendingUpdate = null;
+                    LatestVersion = null;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 用户主动取消或程序退出，不算失败
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Exception("检查新版本失败", ex);
+                ApplyUpdateState(UpdateCheckState.Failed, null);
+            }
+            finally
+            {
+                updateCts = null;
+                cts.Dispose();
+                IsUpdateBusy = false;
+            }
+        }
+
+        void ApplyUpdateState(UpdateCheckState state, UpdateInfo? info)
+        {
+            UpdateState = state;
+            HasUpdate = state == UpdateCheckState.UpdateAvailable && info is not null;
+            IsUpdateLatest = state == UpdateCheckState.UpToDate;
+            IsUpdateOffline = state == UpdateCheckState.Offline;
+            switch (state)
+            {
+                case UpdateCheckState.Offline:
+                    UpdateStatusText = "离线";
+                    break;
+                case UpdateCheckState.UpToDate:
+                    UpdateStatusText = "已是最新";
+                    break;
+                case UpdateCheckState.UpdateAvailable:
+                    UpdateStatusText = $"新版本 v{info?.Version}";
+                    break;
+                case UpdateCheckState.Failed:
+                    UpdateStatusText = "检查失败";
+                    break;
+                default:
+                    UpdateStatusText = "检查更新";
+                    break;
+            }
+        }
+
+        /// <summary>打开升级对话框（模态）</summary>
+        void ShowUpdateWindow(UpdateInfo info)
+        {
+            var main = System.Windows.Application.Current?.MainWindow;
+            if (main is null) return;
+            try
+            {
+                AppLogger.Info($"打开升级对话框：{info.Version}（安装包 {info.AssetName}）", nameof(ShowUpdateWindow));
+                var window = new UpdateWindow(this, info)
+                {
+                    Owner = main,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner
+                };
+                window.ShowDialog();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Exception("打开升级窗口失败", ex);
+            }
+        }
+
+        /// <summary>跳过当前版本：不再提示，但仍会继续检查后续版本</summary>
+        [RelayCommand]
+        void SkipCurrentVersion()
+        {
+            if (pendingUpdate is null) return;
+            updateSettings.SkippedVersion = pendingUpdate.Version.ToString();
+            updateSettings.Save();
+            HasUpdate = false;
+            UpdateStatusText = "已跳过";
+        }
+
+        /// <summary>在浏览器中打开发布页面</summary>
+        [RelayCommand]
+        void OpenReleasePage()
+        {
+            var url = pendingUpdate?.ReleaseUrl;
+            if (string.IsNullOrEmpty(url)) return;
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Exception("打开发布页面失败", ex);
+            }
+        }
+
+        /// <summary>
+        /// 升级前收尾：停网络、保存配置、关闭主窗口。
+        /// 安装程序会等待本进程退出后再替换文件，因此这里必须让程序干净地退出。
+        /// </summary>
+        internal async Task PrepareForUpgradeAndExitAsync()
+        {
+            try
+            {
+                if (cts is not null)
+                {
+                    // 停网络：释放监听端口，避免新版本启动时端口被占
+                    try { await Task.WhenAll(tasks.ToArray()); } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Exception("升级前停止网络失败", ex);
+            }
+
+            try { SaveSetting(); }
+            catch (Exception ex) { AppLogger.Exception("升级前保存配置失败", ex); }
+
+            var main = System.Windows.Application.Current?.MainWindow;
+            if (main is not null)
+            {
+                // 走正常关闭流程：OnClosing 里会再保存一次并释放资源
+                main.Close();
+            }
+            else
+            {
+                System.Windows.Application.Current?.Shutdown();
+            }
+        }
+
+        #endregion
     }
 }
