@@ -149,6 +149,10 @@ static class Program
 
     static Version CurrentVersion => (Version)InvokeStatic("get_CurrentVersion")!;
 
+    /// <summary>当前运行环境是否判定为便携部署（解压即用、目录可写）</summary>
+    static bool IsPortableDeployment =>
+        Svc.GetProperty("CurrentUpgradeMethod")!.GetValue(null)!.ToString() == "Portable";
+
     // ---------- T1 版本检测 ----------
 
     static async Task UpdateCheckFindsRelease()
@@ -200,7 +204,10 @@ static class Program
 
         Assert(url.Length > 0, "未定位到安装包下载地址");
         Assert(url.Contains(latestTag), $"下载地址应包含发布标签 {latestTag}（实际 {url}）");
-        Assert(name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase), $"资产名异常：{name}");
+        // 资产形态随部署方式而定：便携部署定位到便携 ZIP，安装态定位到安装包。
+        // 这里按部署方式给出写死的期望值，不从实现里推导（否则等于自己验自己）。
+        var expectName = IsPortableDeployment ? "Portable-FD.zip" : "Setup-FD.exe";
+        AssertEqual(expectName, name, "资产名应与部署方式一致");
         Assert(size > 0, "未取到安装包大小");
 
         // 校验和必须能对上：没有校验和等于放弃了完整性保护
@@ -282,6 +289,21 @@ static class Program
             AssertEqual(64, hash!.Length, $"{name} 校验和长度");
             Assert(hash.All(c => "0123456789abcdef".Contains(c)), $"{name} 校验和含非十六进制字符");
         }
+
+        // 便携包成对发布：出现一个就必须有另一个，否则用户只能升到一半
+        var hasFdZip = map.Contains("Portable-FD.zip");
+        var hasScZip = map.Contains("Portable-SC.zip");
+        if (hasFdZip || hasScZip)
+        {
+            Console.WriteLine($"      [诊断] 清单含 Portable-FD.zip：{hasFdZip}，含 Portable-SC.zip：{hasScZip}");
+            Assert(hasFdZip && hasScZip, "便携包必须成对发布（FD 与 SC）");
+            foreach (var name in new[] { "Portable-FD.zip", "Portable-SC.zip" })
+            {
+                var hash = map[name] as string;
+                Assert(!string.IsNullOrWhiteSpace(hash), $"{name} 的校验和为空");
+                AssertEqual(64, hash!.Length, $"{name} 校验和长度");
+            }
+        }
     }
 
     // ---------- T7 发布说明来源 ----------
@@ -321,15 +343,18 @@ static class Program
         var fd = await InvokeStaticAsync("ResolveAsync", tag, version!, false, CancellationToken.None);
         Assert(fd is not null, "解析 FD 失败");
         var fdName = (string)GetProp(fd!, "AssetName")!;
-        AssertEqual("Setup-FD.exe", fdName, "FD 安装包名");
+        // 便携部署定位便携包，安装态定位安装包；两种形态都必须在同一个 Release 里发布
+        var fdExpect = IsPortableDeployment ? "Portable-FD.zip" : "Setup-FD.exe";
+        var scExpect = IsPortableDeployment ? "Portable-SC.zip" : "Setup-SC.exe";
+        AssertEqual(fdExpect, fdName, "FD 资产名");
 
-        // 用解析结果切到 SC：只换安装包信息，发布说明应保留
+        // 用解析结果切到 SC：只换资产信息，发布说明应保留
         var sc = await InvokeStaticAsync("ResolveVariantAsync", fd!, true, CancellationToken.None);
         Assert(sc is not null, "切换 SC 失败");
         var scName = (string)GetProp(sc!, "AssetName")!;
-        AssertEqual("Setup-SC.exe", scName, "SC 安装包名");
+        AssertEqual(scExpect, scName, "SC 资产名");
         var scUrl = (string)GetProp(sc!, "AssetUrl")!;
-        Assert(scUrl.Contains("Setup-SC.exe"), $"SC 下载地址异常：{scUrl}");
+        Assert(scUrl.Contains(scExpect, StringComparison.OrdinalIgnoreCase), $"SC 下载地址异常：{scUrl}");
 
         var fdNotes = (string)GetProp(fd!, "Notes")!;
         var scNotes = (string)GetProp(sc!, "Notes")!;
