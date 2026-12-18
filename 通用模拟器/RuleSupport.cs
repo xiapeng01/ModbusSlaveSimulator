@@ -168,6 +168,13 @@ namespace 通用模拟器
     {
         public static Func<Guid, Guid, IModbusSlave?>? ResolveSlave { get; set; }
 
+        /// <summary>
+        /// 所有从站寄存器写入的全局互斥锁。跨网络输出规则会写“目标网络站点”的 DataStore，
+        /// 而目标网络自身的 DoWork 用的是目标站点的锁；只有全局锁才能保证二者互斥，
+        /// 避免 Float/UInt32 等跨寄存器值发生撕裂写。
+        /// </summary>
+        public static readonly object DataStoreLock = new();
+
         /// <summary>全局选项列表：由 MainWindowViewModel 填充，RulerModel 直接暴露给 UI，避免跨视觉树 RelativeSource 绑定</summary>
         public static BindingList<NetworkTargetOption> Networks { get; } = new();
         public static BindingList<StationTargetOption> Stations { get; } = new();

@@ -278,9 +278,11 @@ namespace 通用模拟器
         readonly EventHandler stationsChangedHandler;
         readonly System.ComponentModel.ListChangedEventHandler networkListChangedHandler;
         readonly EventHandler clipboardChangedHandler;
+        volatile bool disposed; // Dispose 与异步 Stop 竞态时，只允许一方做 CTS/tasks 收尾
 
         public void Dispose()
         {
+            disposed = true;
             clockTimer.Stop();
             tickRefreshTimer.Stop();
             McpService?.Dispose();
@@ -549,9 +551,13 @@ namespace 通用模拟器
             // 等待所有网络退出并释放资源后才置空：期间 IsRunning 仍为 true，
             // 用户无法点击“启动”，避免新旧网络抢同一端口
             try { await Task.WhenAll(tasks.ToArray()); } catch { }
-            cts = null;
-            source.Dispose();
-            tasks.Clear();
+            // 等待期间窗口可能已关闭并由 Dispose 接管清理：此时不要重复 Dispose/Clear
+            if (ReferenceEquals(cts, source)) cts = null;
+            if (!disposed)
+            {
+                source.Dispose();
+                tasks.Clear();
+            }
             tickRefreshTimer.Stop();
             OnPropertyChanged(nameof(IsRunning));
             NotifyStoppedCommands();
@@ -625,19 +631,48 @@ namespace 通用模拟器
         /// </summary>
         void EnsureIds(IEnumerable<NetworkConfigModel> list)
         {
+            var all = list.ToList();
             var networkIds = new HashSet<Guid>();
             var stationIds = new HashSet<Guid>();
             var rulerIds = new HashSet<Guid>();
-            foreach (var network in list)
+            // 记录被改写的 Id：重复时保留第一个，其余需重映射规则中的引用
+            var networkRenames = new Dictionary<Guid, Guid>();
+            var stationRenames = new Dictionary<Guid, Guid>();
+
+            foreach (var network in all)
             {
-                if (network.Id == Guid.Empty || !networkIds.Add(network.Id)) network.Id = Guid.NewGuid();
+                var oldNetId = network.Id;
+                if (network.Id == Guid.Empty || !networkIds.Add(network.Id))
+                {
+                    network.Id = Guid.NewGuid();
+                    // 空 Guid 表示“未配置”，不是有效引用目标，不做映射；
+                    // 重复 Id 时第一个保留原值，后续重复项才登记映射。
+                    if (oldNetId != Guid.Empty) networkRenames.TryAdd(oldNetId, network.Id);
+                }
                 foreach (var station in network.StationList)
                 {
-                    if (station.Id == Guid.Empty || !stationIds.Add(station.Id)) station.Id = Guid.NewGuid();
+                    var oldStaId = station.Id;
+                    if (station.Id == Guid.Empty || !stationIds.Add(station.Id))
+                    {
+                        station.Id = Guid.NewGuid();
+                        if (oldStaId != Guid.Empty) stationRenames.TryAdd(oldStaId, station.Id);
+                    }
                     foreach (var ruler in station.RulerList)
                         if (ruler.Id == Guid.Empty || !rulerIds.Add(ruler.Id)) ruler.Id = Guid.NewGuid();
                 }
             }
+
+            // Id 改写后，规则的跨站引用必须同步到新 Id，否则引用悬空或指向错误站点
+            if (networkRenames.Count == 0 && stationRenames.Count == 0) return;
+            foreach (var network in all)
+                foreach (var station in network.StationList)
+                    foreach (var ruler in station.RulerList)
+                    {
+                        if (networkRenames.TryGetValue(ruler.InputNetworkId, out var inNet)) ruler.InputNetworkId = inNet;
+                        if (stationRenames.TryGetValue(ruler.InputStationId, out var inSta)) ruler.InputStationId = inSta;
+                        if (networkRenames.TryGetValue(ruler.TargetNetworkId, out var tgNet)) ruler.TargetNetworkId = tgNet;
+                        if (stationRenames.TryGetValue(ruler.TargetStationId, out var tgSta)) ruler.TargetStationId = tgSta;
+                    }
         }
 
         bool refreshingStationTargets;

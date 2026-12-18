@@ -194,8 +194,8 @@ namespace 通用模拟器
                     var values = GetStringArray(a, "values");
                     if (values.Count == 0) throw new ArgumentException("values 不能为空");
 
-                    // 与后台 DoWork 共用同一把锁：既保证 Slave 引用一致，也避免 DataStore 并发写
-                    lock (s.SlaveLock)
+                    // 与后台 DoWork 共用同一把全局锁：既保证 Slave 引用一致，也避免 DataStore 并发写
+                    lock (RuleRuntime.DataStoreLock)
                     {
                         var slave = s.Slave ?? throw new InvalidOperationException("站点尚未运行，请先启动网络并确认站点已启用");
                         if (dataType.Equals("Bool", StringComparison.OrdinalIgnoreCase))
@@ -573,7 +573,8 @@ namespace 通用模拟器
         {
             if (!Has(a, name)) return fallback;
             var v = GetInt(a, name, fallback);
-            if (v < 1 || v > 2000) throw new ArgumentException($"{name} 必须在 1~2000 之间");
+            // 0 合法：值拷贝规则中“目标数量=0”表示不拷贝（见 RulerModel.Validate）
+            if (v < 0 || v > 2000) throw new ArgumentException($"{name} 必须在 0~2000 之间");
             return v;
         }
         static double GetFinite(JsonElement a, string name, double fallback)

@@ -163,9 +163,13 @@ namespace 通用模拟器
             while (Entries.Count > MaxEntries) Entries.RemoveAt(0);
         }
 
-        /// <summary>退出时刷盘：等待后台写线程把队列处理完</summary>
+        /// <summary>
+        /// 退出时刷盘：先给后台任务一个短暂窗口写入收尾日志（如网络“已停止”），
+        /// 再停止写线程并把队列处理完。窗口在退出阶段，不影响运行期交互。
+        /// </summary>
         public static void Shutdown()
         {
+            try { System.Threading.Thread.Sleep(250); } catch { }
             cts.Cancel();
             try { writerTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
         }

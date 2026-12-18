@@ -22,50 +22,57 @@ namespace 通用模拟器
             string json = JsonConvert.SerializeObject(source);
             T copy = JsonConvert.DeserializeObject<T>(json)!;
 
-            // 稳定 ID 属于对象身份，副本必须重新生成，否则跨网络输出目标引用会指向原对象
-            if (copy is NetworkConfigModel network)
+            // 稳定 ID 属于对象身份，副本必须重新生成，否则 MCP 按 GUID 定位会命中原对象
+            if (copy is NetworkConfigModel network && source is NetworkConfigModel sourceNetwork)
             {
-                network.Id = Guid.NewGuid();
-                foreach (var station in network.StationList)
+                var oldNetworkId = sourceNetwork.Id;
+                var newNetworkId = Guid.NewGuid();
+                // 记录本网络内站点 Id 的新旧映射：副本规则对“本网络其它从站”的引用应指向副本站点
+                var stationMap = new Dictionary<Guid, Guid>();
+                for (int i = 0; i < network.StationList.Count; i++)
                 {
-                    station.Id = Guid.NewGuid();
-                    foreach (var ruler in station.RulerList)
-                    {
-                        // 规则 Id 是持久化字段且不随网络/站点 Id 变化：副本必须重新生成，
-                        // 否则 MCP 按 GUID 定位规则会命中原对象，导出配置也带重复 Id。
-                        ruler.Id = Guid.NewGuid();
-                        RedirectRulerTarget(ruler);
-                    }
+                    var station = network.StationList[i];
+                    var oldId = sourceNetwork.StationList[i].Id;
+                    var newId = Guid.NewGuid();
+                    stationMap[oldId] = newId;
+                    station.Id = newId;
+                    foreach (var ruler in station.RulerList) ruler.Id = Guid.NewGuid();
                 }
+                network.Id = newNetworkId;
+                foreach (var station in network.StationList)
+                    foreach (var ruler in station.RulerList)
+                        RemapInternalRefs(ruler, oldNetworkId, newNetworkId, stationMap);
             }
             else if (copy is StationInformationModel station)
             {
+                // 站点副本：全新 Id，但跨站引用保留——它们指向的其它网络/站点并未被复制，仍然有效
                 station.Id = Guid.NewGuid();
-                foreach (var ruler in station.RulerList)
-                {
-                    ruler.Id = Guid.NewGuid();
-                    RedirectRulerTarget(ruler);
-                }
+                foreach (var ruler in station.RulerList) ruler.Id = Guid.NewGuid();
             }
             else if (copy is RulerModel ruler)
             {
-                // 规则原地复制（DuplicateRuler）也需唯一 Id
+                // 规则原地复制：Id 唯一，引用保留
                 ruler.Id = Guid.NewGuid();
             }
 
             return copy;
         }
 
-        /// <summary>复制后清空副本的输入/输出目标引用，避免指向原对象造成隐式共享；由用户重新选择</summary>
-        static void RedirectRulerTarget(RulerModel ruler)
+        /// <summary>
+        /// 复制网络时重映射规则引用：指向“原网络内站点”的改为副本网络/副本站点；
+        /// 指向外部网络的引用保持不变（外部对象未被复制）。
+        /// </summary>
+        static void RemapInternalRefs(RulerModel r, Guid oldNetId, Guid newNetId, Dictionary<Guid, Guid> stationMap)
         {
-            //所有规则的输出目标都可能指向其它网络从站，一律清空
-            ruler.TargetNetworkId = Guid.Empty;
-            ruler.TargetStationId = Guid.Empty;
-            if (ruler.RulerType is EnumRulerType.ServoFlowPump or EnumRulerType.ValueCopy)
+            if (r.TargetNetworkId == oldNetId)
             {
-                ruler.InputNetworkId = Guid.Empty;
-                ruler.InputStationId = Guid.Empty;
+                r.TargetNetworkId = newNetId;
+                if (stationMap.TryGetValue(r.TargetStationId, out var tsId)) r.TargetStationId = tsId;
+            }
+            if (r.InputNetworkId == oldNetId)
+            {
+                r.InputNetworkId = newNetId;
+                if (stationMap.TryGetValue(r.InputStationId, out var isId)) r.InputStationId = isId;
             }
         }
     }

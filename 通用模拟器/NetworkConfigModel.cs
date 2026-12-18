@@ -513,8 +513,9 @@ namespace 通用模拟器
                                 }
                                 try
                                 {
-                                    // 与手动/MCP 写寄存器共用锁，避免并发写同一 DataStore 丢更新
-                                    lock (station.SlaveLock) ruler.WriteData(station.Slave, station.StationNo);
+                                    // 全局锁：跨网络输出会写目标网络站点的 DataStore，
+                                    // 必须用同一把锁才能与目标网络自身的 DoWork 互斥
+                                    lock (RuleRuntime.DataStoreLock) ruler.WriteData(station.Slave, station.StationNo);
                                     ruler.IncrementTick();
                                 }
                                 catch (Exception ex)
@@ -597,8 +598,6 @@ namespace 通用模拟器
 
         [ObservableProperty] int interval = 5;
         [JsonIgnore] public IModbusSlave? Slave;
-        /// <summary>写寄存器锁：后台 DoWork 与 UI/MCP 手动写入共用，避免 DataStore 并发写丢更新。</summary>
-        [JsonIgnore] public readonly object SlaveLock = new();
         [ObservableProperty] NModbus.Extensions.EnumEndian endian = NModbus.Extensions.EnumEndian.CDAB;
         [property: JsonIgnore][ObservableProperty] bool canEdit = true;
         /// <summary>距上次写入累计的时间(ms)，用于实现站点级刷新间隔</summary>

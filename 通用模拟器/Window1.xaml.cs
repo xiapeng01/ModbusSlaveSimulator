@@ -78,8 +78,15 @@ namespace 通用模拟器
                 else if (str.Contains(";")) sections = str.Split(";");
                 else sections = new string[] { str};
                 if (sections is null) throw new Exception("未解析到内容");
-                // 与后台 DoWork 及 MCP write_register 共用锁，避免并发写同一 DataStore 丢更新
-                lock (station.SlaveLock)
+                // 模态提示不能在锁内弹出（会开嵌套消息循环并阻塞后台写入），提前校验
+                if (rbString.IsChecked is true && string.IsNullOrWhiteSpace(str))
+                {
+                    MessageBox.Show("字符串内容不能为空。", "提示");
+                    return;
+                }
+                // 与后台 DoWork 及 MCP write_register 共用全局锁，避免并发写同一 DataStore 丢更新
+                var slave = station.Slave;
+                lock (RuleRuntime.DataStoreLock)
                 {
                 if (rbBool.IsChecked is true)
                 {
@@ -90,60 +97,55 @@ namespace 通用模拟器
                         if (s == "0" || s.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
                         throw new FormatException($"无法解析为布尔值：{s}");
                     }).ToArray();
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteBoolR(adr, values);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteBoolRW(adr, values);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteBoolR(adr, values);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteBoolRW(adr, values);
                 }
                 else if (rbInt16.IsChecked is true)
                 {
                     Int16[]? values = null;
                     values = sections.Select(a => (Int16)double.Parse(a)).ToArray();
                     if (values is null) return;
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteInt16R(adr, values);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteInt16RW(adr, values);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteInt16R(adr, values);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteInt16RW(adr, values);
                 }
                 if (rbUInt16.IsChecked is true)
                 {
                     UInt16[]? values = null;
                     values = sections.Select(a => (UInt16)double.Parse(a)).ToArray();
                     if (values is null) return;
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteUInt16R(adr, values);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteUInt16RW(adr, values);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteUInt16R(adr, values);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteUInt16RW(adr, values);
                 }
                 if (rbInt32.IsChecked is true)
                 {
                     Int32[]? values = null;
                     values = sections.Select(a => (Int32)double.Parse(a)).ToArray();
                     if (values is null) return;
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteInt32R(adr, values);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteInt32RW(adr, values);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteInt32R(adr, values);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteInt32RW(adr, values);
                 }
                 if (rbUInt32.IsChecked is true)
                 {
                     UInt32[]? values = null;
                     values = sections.Select(a => (UInt32)double.Parse(a)).ToArray();
                     if (values is null) return;
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteUInt32R(adr, values);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteUInt32RW(adr, values);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteUInt32R(adr, values);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteUInt32RW(adr, values);
                 }
                 if (rbFloat.IsChecked is true)
                 {
                     float[]? values = null;
                     values = sections.Select(a => (float)double.Parse(a)).ToArray();
                     if (values is null) return;
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteFloatR(adr, values);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteFloatRW(adr, values);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteFloatR(adr, values);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteFloatRW(adr, values);
                 }
                 if (rbString.IsChecked is true)
                 {
-                    if (string.IsNullOrWhiteSpace(str))
-                    {
-                        MessageBox.Show("字符串内容不能为空。", "提示");
-                        return;
-                    }
-                    if (rbReadOnly.IsChecked is true) station?.Slave?.WriteStringR(adr, str);
-                    if (rbReadWrite.IsChecked is true) station?.Slave?.WriteStringRW(adr, str);
+                    if (rbReadOnly.IsChecked is true) slave?.WriteStringR(adr, str);
+                    if (rbReadWrite.IsChecked is true) slave?.WriteStringRW(adr, str);
                 }
-                } // lock (station.SlaveLock)
+                } // lock (RuleRuntime.DataStoreLock)
                 MessageBox.Show("成功");
             }
             catch (Exception ex)

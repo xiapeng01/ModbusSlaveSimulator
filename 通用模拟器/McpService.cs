@@ -322,7 +322,8 @@ namespace 通用模拟器
         public void Dispose()
         {
             Stop();
-            toolGate.Dispose();
+            // 不释放 toolGate：关闭时可能仍有在途请求在 WaitAsync/Release，
+            // 释放会导致 ObjectDisposedException；进程退出时由 GC 回收即可。
         }
     }
 }
