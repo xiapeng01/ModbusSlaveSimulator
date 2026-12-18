@@ -244,7 +244,7 @@ namespace 通用模拟器
             var idMap = new Dictionary<Guid, Guid>();
             foreach (var station in stations)
             {
-                int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
+                int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s is not null && s.StationNo == n), 0);
                 if (no == 0)
                 {
                     MessageBox.Show($"站号 1~247 已全部占用，剩余 {stations.Count - duplicated} 个站点未复制。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -305,7 +305,7 @@ namespace 通用模拟器
             var inserted = new List<StationInformationModel>();
             foreach (var copy in copies)
             {
-                int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
+                int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s is not null && s.StationNo == n), 0);
                 if (no == 0)
                 {
                     AppLogger.Warning($"站号 1~247 已全部占用，剩余 {copies.Count - pasted} 个站点未粘贴。", nameof(PasteStation));
@@ -346,7 +346,7 @@ namespace 通用模拟器
             MoveStationUpCommand.NotifyCanExecuteChanged();
             MoveStationDownCommand.NotifyCanExecuteChanged();
             foreach (var station in StationList.ToArray())
-                station.NotifyEditCommandsChanged();
+                if (station is not null) station.NotifyEditCommandsChanged();
         }
 
         /// <summary>在 UI 线程执行命令状态刷新：后台线程（停止时恢复 CanEdit）直接通知会跨线程触碰界面</summary>

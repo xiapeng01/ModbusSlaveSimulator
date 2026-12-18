@@ -364,7 +364,12 @@ namespace 通用模拟器
                 foreach (var n in NetworkList.ToArray())
                 {
                     n.NotifyPasteCommandsChanged();
-                    foreach (var s in n.StationList.ToArray()) s.NotifyPasteCommandsChanged();
+                    foreach (var s in n.StationList.ToArray())
+                    {
+                        if (s is null) continue;
+                        s.NotifyPasteCommandsChanged();
+                        s.NotifyEditCommandsChanged();
+                    }
                 }
             };
 
@@ -525,11 +530,12 @@ namespace 通用模拟器
             {
                 n.NotifyPasteCommandsChanged();
                 n.NotifyEditCommandsChanged();
-                foreach (var s in n.StationList.ToArray())
-                {
-                    s.NotifyPasteCommandsChanged();
-                    s.NotifyEditCommandsChanged();
-                }
+foreach (var s in n.StationList.ToArray())
+                    {
+                        if (s is null) continue;
+                        s.NotifyPasteCommandsChanged();
+                        s.NotifyEditCommandsChanged();
+                    }
             }
         }
 
