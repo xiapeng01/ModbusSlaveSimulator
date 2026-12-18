@@ -12,6 +12,12 @@ namespace 通用模拟器
         {
             InitializeComponent();
             vm = viewModel;
+            // 所有 XAML 控件已创建完毕后再挂事件；若在 XAML 上挂接，
+            // Text="3000"/IsSelected="True" 等初始值会在 InitializeComponent 期间触发处理器，
+            // 此时后面的控件（如 cmbHost）尚未生成，访问会抛 NullReferenceException。
+            cmbTransport.SelectionChanged += CmbTransport_SelectionChanged;
+            txtPort.TextChanged += PortOrPath_TextChanged;
+            txtPath.TextChanged += PortOrPath_TextChanged;
             LoadFrom(McpSettings.Load());
             RefreshStatus();
         }
@@ -70,6 +76,8 @@ namespace 通用模拟器
 
         void UpdateExample()
         {
+            // 控件未全部创建完成时不更新示例，避免初始化期间的事件重入
+            if (cmbHost is null || txtPort is null || txtPath is null || txtExample is null) return;
             var host = string.IsNullOrWhiteSpace(cmbHost.Text) ? "127.0.0.1" : cmbHost.Text.Trim();
             var port = int.TryParse(txtPort.Text.Trim(), out var p) ? p : 3000;
             var path = string.IsNullOrWhiteSpace(txtPath.Text) ? "/mcp" : txtPath.Text.Trim();

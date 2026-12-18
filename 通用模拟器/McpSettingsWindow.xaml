@@ -87,8 +87,7 @@
                             </Grid.RowDefinitions>
 
                             <TextBlock Grid.Row="0" Text="传输方式" Style="{StaticResource FormLabel}" VerticalAlignment="Center"/>
-                            <ComboBox x:Name="cmbTransport" Grid.Row="0" Grid.Column="1" Margin="0,4,0,0"
-                                      SelectionChanged="CmbTransport_SelectionChanged">
+                            <ComboBox x:Name="cmbTransport" Grid.Row="0" Grid.Column="1" Margin="0,4,0,0">
                                 <ComboBoxItem Content="Streamable HTTP（推荐）" Tag="Http" IsSelected="True"/>
                                 <ComboBoxItem Content="stdio（子进程）" Tag="Stdio"/>
                             </ComboBox>
@@ -101,10 +100,10 @@
                             </ComboBox>
 
                             <TextBlock Grid.Row="2" Text="端口" Style="{StaticResource FormLabel}" VerticalAlignment="Center" Margin="0,10,0,0"/>
-                            <TextBox x:Name="txtPort" Grid.Row="2" Grid.Column="1" Margin="0,10,0,0" Text="3000" TextChanged="PortOrPath_TextChanged"/>
+                            <TextBox x:Name="txtPort" Grid.Row="2" Grid.Column="1" Margin="0,10,0,0" Text="3000"/>
 
                             <TextBlock Grid.Row="3" Text="路径" Style="{StaticResource FormLabel}" VerticalAlignment="Center" Margin="0,10,0,0"/>
-                            <TextBox x:Name="txtPath" Grid.Row="3" Grid.Column="1" Margin="0,10,0,0" Text="/mcp" TextChanged="PortOrPath_TextChanged"/>
+                            <TextBox x:Name="txtPath" Grid.Row="3" Grid.Column="1" Margin="0,10,0,0" Text="/mcp"/>
 
                             <TextBlock Grid.Row="4" Text="访问令牌" Style="{StaticResource FormLabel}" VerticalAlignment="Center" Margin="0,10,0,0"/>
                             <PasswordBox x:Name="txtToken" Grid.Row="4" Grid.Column="1" Margin="0,10,0,0"
