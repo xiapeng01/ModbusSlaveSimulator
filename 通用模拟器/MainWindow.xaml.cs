@@ -104,6 +104,8 @@ namespace 通用模拟器
         {
             base.OnClosing(e);
             if (e.Cancel) return;
+            // 记录关闭来源的调用栈：窗口被意外关闭时（如安装程序、系统会话结束）要能定位到发起方
+            AppLogger.Info($"主窗口开始关闭：{Environment.StackTrace}", nameof(MainWindow));
             if (DataContext is MainWindowViewModel vm)
             {
                 // 保存前先提交所有输入框的绑定值：用户改完直接点关闭时焦点不会离开输入框，

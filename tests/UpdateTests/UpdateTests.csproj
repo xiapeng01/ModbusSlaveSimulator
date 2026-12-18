@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    自动更新回归测试。
+    以独立可执行程序的方式运行（dotnet run），避免引入测试框架依赖：
+    断言失败时退出码为 1，可直接接入 CI。
+    UpdateService 是 internal，测试通过反射调用。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>UpdateTests</AssemblyName>
+    <RootNamespace>UpdateTests</RootNamespace>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\通用模拟器\通用模拟器.csproj" />
+  </ItemGroup>
+</Project>

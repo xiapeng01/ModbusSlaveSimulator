@@ -17,7 +17,7 @@ namespace 通用模拟器
     /// <summary>版本检查的结果</summary>
     public sealed class UpdateInfo
     {
-        /// <summary>发布标签，如 v1.0.9848.14499</summary>
+        /// <summary>发布标签，如 v1.0.9848.14499（带 v 前缀，拼 URL 时直接可用）</summary>
         public string Tag { get; init; } = "";
         /// <summary>解析出的版本号</summary>
         public Version Version { get; init; } = new(0, 0);
@@ -168,7 +168,12 @@ namespace 通用模拟器
                     AppLogger.Warning($"无法解析发布标签：{tag}", nameof(CheckAsync));
                     return (UpdateCheckState.Failed, null);
                 }
-                if (version <= CurrentVersion) return (UpdateCheckState.UpToDate, null);
+                // 已是最新也要留痕：否则“没检查”与“检查了但无更新”在日志里无法区分
+                if (version <= CurrentVersion)
+                {
+                    AppLogger.Info($"检查新版本：已是最新（当前 {CurrentVersion}，线上 {version}）", nameof(CheckAsync));
+                    return (UpdateCheckState.UpToDate, null);
+                }
 
                 var selfContained = preferSelfContained ?? UsesSelfContained;
                 var info = await ResolveAsync(tag, version, selfContained, ct).ConfigureAwait(false);
@@ -210,7 +215,12 @@ namespace 通用模拟器
                 var segments = loc.Segments;
                 if (segments.Length == 0) return null;
                 var last = segments[^1].TrimEnd('/');
-                return last.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? last[1..] : null;
+                if (last.Length == 0) return null;
+                // 必须保留 v 前缀：下载地址、发布页地址、API 的 releases/tags/{tag} 都以它为准，
+                // 剥掉会拼出 404 的地址（踩过一次：探测安装包恒失败，只能提示手动下载）
+                var tag = NormalizeTag(last);
+                AppLogger.Info($"获取最新发布标签：{tag}", nameof(GetLatestTagAsync));
+                return tag;
             }
             catch (HttpRequestException ex)
             {
@@ -222,16 +232,30 @@ namespace 通用模拟器
             }
         }
 
-        /// <summary>把发布标签解析成版本号（标签形如 v1.0.9848.14499）</summary>
+        /// <summary>
+        /// 归一化发布标签：统一带 v 前缀（小写）。
+        /// 各处拼 URL 都依赖这个形式，混用会导致地址 404。
+        /// </summary>
+        static string NormalizeTag(string tag)
+        {
+            var text = tag.Trim();
+            if (text.Length == 0) return text;
+            return text.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? "v" + text[1..] : "v" + text;
+        }
+
+        /// <summary>把发布标签解析成版本号（标签形如 v1.0.9848.14499，也可不带 v）</summary>
         static Version? ParseTagVersion(string tag)
         {
-            var text = tag.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? tag[1..] : tag;
+            var text = tag.Trim();
+            if (text.StartsWith("v", StringComparison.OrdinalIgnoreCase)) text = text[1..];
             return Version.TryParse(text, out var v) ? v : null;
         }
 
         /// <summary>定位安装包并收集校验和与发布说明</summary>
         internal static async Task<UpdateInfo> ResolveAsync(string tag, Version version, bool selfContained, CancellationToken ct)
         {
+            // 统一成带 v 前缀的形式：调用方可能传入不带 v 的标签，拼出的地址会 404
+            tag = NormalizeTag(tag);
             var assetName = selfContained ? ScAsset : FdAsset;
             var url = $"{ReleasesBase}/download/{tag}/{assetName}";
             long size = 0;
@@ -301,13 +325,18 @@ namespace 通用模拟器
                 req.Headers.UserAgent.ParseAdd(UserAgent);
                 using var resp = await DownloadClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct)
                     .ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) return (false, 0);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    // 记录状态码与地址：地址拼错（如少了 v 前缀）时只有这两条能定位问题
+                    AppLogger.Warning($"探测安装包失败：HTTP {(int)resp.StatusCode} {url}", nameof(ProbeAssetAsync));
+                    return (false, 0);
+                }
                 return (true, resp.Content.Headers.ContentLength ?? 0);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                AppLogger.Warning($"探测安装包失败：{ex.Message}", nameof(ProbeAssetAsync));
+                AppLogger.Warning($"探测安装包失败：{ex.Message} {url}", nameof(ProbeAssetAsync));
                 return (false, 0);
             }
         }
@@ -332,7 +361,7 @@ namespace 通用模拟器
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get,
-                    $"https://api.github.com/repos/{Owner}/{Repo}/releases/tags/{tag}");
+                    $"https://api.github.com/repos/{Owner}/{Repo}/releases/tags/{NormalizeTag(tag)}");
                 req.Headers.UserAgent.ParseAdd(UserAgent);
                 req.Headers.Accept.ParseAdd("application/vnd.github+json");
                 using var resp = await TagClient.SendAsync(req, ct).ConfigureAwait(false);
@@ -397,7 +426,11 @@ namespace 通用模拟器
                 using var req = new HttpRequestMessage(HttpMethod.Get, $"{ReleasesBase}/download/{tag}/{SumsAsset}");
                 req.Headers.UserAgent.ParseAdd(UserAgent);
                 using var resp = await DownloadClient.SendAsync(req, ct).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) return null;
+                if (!resp.IsSuccessStatusCode)
+                {
+                    AppLogger.Warning($"获取校验和失败：HTTP {(int)resp.StatusCode} {req.RequestUri}", nameof(FetchSumAsync));
+                    return null;
+                }
                 var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 foreach (var raw in text.Split('\n'))
                 {

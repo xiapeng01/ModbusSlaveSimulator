@@ -451,6 +451,7 @@ namespace 通用模拟器
             updateCheckTimer.Tick += (_, __) =>
             {
                 updateCheckTimer.Stop();
+                AppLogger.Info($"启动后自动检查新版本（延迟 {UpdateCheckDelay.TotalSeconds:0} 秒）", nameof(MainWindowViewModel));
                 _ = CheckUpdateOnStartupAsync();
             };
             updateCheckTimer.Start();
@@ -1261,14 +1262,26 @@ namespace 通用模拟器
             updateSettings = settings;
             if (!force)
             {
-                if (!settings.AutoCheck) return;
-                if (DateTime.Now - settings.LastCheckTime < UpdateSettings.CheckInterval) return;
+                if (!settings.AutoCheck)
+                {
+                    AppLogger.Info("跳过自动检查：已关闭启动时自动检查", nameof(MainWindowViewModel));
+                    return;
+                }
+                if (DateTime.Now - settings.LastCheckTime < UpdateSettings.CheckInterval)
+                {
+                    AppLogger.Info($"跳过自动检查：距上次检查不足 {UpdateSettings.CheckInterval.TotalHours:0} 小时", nameof(MainWindowViewModel));
+                    return;
+                }
             }
 
             IsUpdateBusy = true;
             UpdateStatusText = "检查中…";
             var cts = new CancellationTokenSource();
             updateCts = cts;
+            // 需要弹窗时先记下来，等 finally 收尾（IsUpdateBusy 复位）后再弹：
+            // ShowDialog 是模态的，会阻塞在这里，不先复位的话状态栏会一直停在“检查中…”，
+            // 用户手动点检查也会被 IsUpdateBusy 守卫挡住
+            UpdateInfo? toPrompt = null;
             try
             {
                 var (state, info) = await UpdateService.CheckAsync(settings.PreferSelfContained, cts.Token);
@@ -1278,6 +1291,7 @@ namespace 通用模拟器
                 settings.Save();
 
                 ApplyUpdateState(state, info);
+                AppLogger.Info($"新版本检查结果：{state}", nameof(MainWindowViewModel));
 
                 // 发现新版本：按设置决定是否自动弹窗
                 if (state == UpdateCheckState.UpdateAvailable && info is not null)
@@ -1286,7 +1300,7 @@ namespace 通用模拟器
                     LatestVersion = info.Version.ToString();
                     var skipped = settings.SkippedVersion;
                     if (settings.AutoPrompt && skipped != info.Version.ToString())
-                        ShowUpdateWindow(info);
+                        toPrompt = info;
                 }
                 else if (state != UpdateCheckState.UpdateAvailable)
                 {
@@ -1309,6 +1323,10 @@ namespace 通用模拟器
                 cts.Dispose();
                 IsUpdateBusy = false;
             }
+
+            // 收尾之后再弹窗
+            if (toPrompt is not null && !disposed)
+                ShowUpdateWindow(toPrompt);
         }
 
         void ApplyUpdateState(UpdateCheckState state, UpdateInfo? info)

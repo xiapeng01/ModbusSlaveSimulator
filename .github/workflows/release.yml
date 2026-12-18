@@ -188,6 +188,16 @@ jobs:
             --generate-notes `
             --target $env:GITHUB_SHA
 
+      - name: 自动更新回归测试
+        shell: pwsh
+        run: |
+          # 放在发布之后：此时线上已有新 Release，测试才能真正验证
+          # “检测到新版本 → 定位到安装包 → 下载 → SHA-256 校验通过”这条链路。
+          # 其中包含发布标签必须带 v 前缀的断言：标签若少了 v，拼出的下载地址会 404，
+          # 客户端将永远定位不到安装包（真实发生过一次）。
+          dotnet run --project tests/UpdateTests -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { throw "自动更新回归测试未通过（退出码 $LASTEXITCODE）" }
+
       - name: 关闭编译常驻进程
         if: always()                          # 防止残留进程持有输出句柄导致 Job 不结束
         shell: pwsh
