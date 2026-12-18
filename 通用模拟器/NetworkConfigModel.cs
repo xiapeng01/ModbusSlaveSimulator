@@ -203,6 +203,8 @@ namespace 通用模拟器
             if (index < 0) index = StationList.Count - 1;
             StationInformationModel? last = null;
             int duplicated = 0;
+            var copies = new List<StationInformationModel>();
+            var idMap = new Dictionary<Guid, Guid>();
             foreach (var station in stations)
             {
                 int no = Enumerable.Range(1, 247).FirstOrDefault(n => !StationList.Any(s => s.StationNo == n), 0);
@@ -216,9 +218,13 @@ namespace 通用模拟器
                 copy.StationNo = no;
                 index = Math.Clamp(index + 1, 0, StationList.Count);
                 StationList.Insert(index, copy);
+                copies.Add(copy);
+                idMap[station.Id] = copy.Id;
                 last = copy;
                 duplicated++;
             }
+            // 同批复制的站点之间互相引用要指向副本，否则副本仍指向原站点
+            ModelCloner.RemapBatchStationRefs(copies, Id, idMap);
             if (last is not null) SelectedStation = last;
         }
 
@@ -243,6 +249,12 @@ namespace 通用模拟器
             if (copies.Count == 0) return;
             var target = ListSelection.Anchor<StationInformationModel>(parameter);
 
+            // 建立“原始 Id → 副本 Id”映射：粘贴出的站点之间互相引用要指向副本
+            var snapshots = ModelClipboard.Contents.OfType<StationInformationModel>().ToList();
+            var idMap = new Dictionary<Guid, Guid>();
+            for (int i = 0; i < snapshots.Count && i < copies.Count; i++)
+                if (ModelClipboard.TryGetSourceId(snapshots[i].Id, out var sourceId)) idMap[sourceId] = copies[i].Id;
+
             int index = target is not null ? StationList.IndexOf(target) : -1;
             if (index < 0) index = StationList.Count - 1;
             int pasted = 0;
@@ -262,6 +274,8 @@ namespace 通用模拟器
                 pasted++;
             }
             if (pasted > 0) SelectedStation = copies[pasted - 1];
+            // 同批粘贴的站点之间互相引用要指向副本，否则副本仍指向原站点
+            ModelCloner.RemapBatchStationRefs(copies, Id, idMap);
         }
 
         /// <summary>供外部在剪贴板变化时刷新本站点的粘贴命令状态</summary>
@@ -374,14 +388,24 @@ namespace 通用模拟器
             // 监听已异常死亡：释放旧对象并置空，触发重建（只在此处释放，onError 回调不碰对象）
             if (!listenerAlive)
             {
+                bool networkReleased = false;
                 lock (networkLock)
                 {
                     if (SlaveNetwork is not null)
                     {
                         try { SlaveNetwork.Dispose(); } catch { }
                         SlaveNetwork = null;
+                        networkReleased = true;
                     }
-                    nextRetryTime = DateTime.Now.AddSeconds(1);
+                }
+                if (networkReleased)
+                {
+                    // 从站实例绑定在已释放的网络上：重建后必须重新注册，否则写入仍落到旧网络
+                    foreach (var s in StationList.ToArray()) s.Slave = null;
+                    // 只在“刚释放旧网络”时安排一次退避。
+                    // 若每周期都把 nextRetryTime 推到未来，下面的退避判断恒成立，监听将永远不会重建
+                    var retryAt = DateTime.Now.AddSeconds(1);
+                    if (retryAt > nextRetryTime) nextRetryTime = retryAt;
                 }
             }
 
@@ -545,22 +569,23 @@ namespace 通用模拟器
             finally
             {
                 AppLogger.Info($"网络「{Name}」已停止运行", nameof(DoWork));
-                // 无论取消、异常还是 isDsiposed 退出，都保证释放资源并恢复可编辑
-                // 用快照遍历，避免与 UI 线程的增删同时枚举 BindingList 抛“集合已修改”
-                foreach (var item in StationList.ToArray())
-                {
-                    item.CanEdit = true;
-                    item.Slave = null;
-                    item.Elapsed = 0;
-                    foreach (var ruler in item.RulerList.ToArray()) ruler.ResetRuntime();
-                }
-                CanEdit = true;
+                // 先释放底层资源：恢复 CanEdit 会经 BindingList 通知链触发 UI 刷新，
+                // 若该链路抛异常并发生在释放之前，SlaveNetwork 将永远不会释放（端口/串口被占住）
                 lock (networkLock)
                 {
                     released = true;    // 先标记再释放，让监听任务的收尾异常能被识别为预期行为
                     try { SlaveNetwork?.Dispose(); } catch { }
                     SlaveNetwork = null;
                 }
+                // 再清理站点运行期状态并恢复可编辑；用快照遍历，避免与 UI 线程的增删同时枚举 BindingList 抛“集合已修改”
+                foreach (var item in StationList.ToArray())
+                {
+                    item.Slave = null;
+                    item.Elapsed = 0;
+                    foreach (var ruler in item.RulerList.ToArray()) ruler.ResetRuntime();
+                }
+                CanEdit = true;
+                foreach (var item in StationList.ToArray()) item.CanEdit = true;
             }
         }
     }
@@ -706,6 +731,8 @@ namespace 通用模拟器
                 last = copy;
             }
             if (last is not null) SelectedRuler = last;
+            // 通知外部刷新下拉选项：复制出的规则需按持久化 GUID 恢复“目标网络/从站”的显示
+            NetworkConfigModel.NotifyStationsChanged(this);
         }
 
         /// <summary>复制规则到内存剪贴板（支持多选）：不修改原对象与列表，仅停止状态可用</summary>
@@ -739,6 +766,8 @@ namespace 通用模拟器
                 RulerList.Insert(index, copy);
             }
             SelectedRuler = copies[^1];
+            // 通知外部刷新下拉选项：粘贴出的规则需按持久化 GUID 恢复“目标网络/从站”的显示
+            NetworkConfigModel.NotifyStationsChanged(this);
         }
 
         /// <summary>供外部在剪贴板变化时刷新本站点的规则粘贴命令状态</summary>

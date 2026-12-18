@@ -58,8 +58,9 @@ namespace 通用模拟器
             if (running) return;
             // 上次异常退出可能残留监听/令牌；先完整清理，避免占着端口无法重启
             if (cts is not null || listener is not null) StopCore();
+            // 先校验再替换：校验失败时保持原有设置不变
+            ValidateSettings(newSettings);
             settings = newSettings.Clone();
-            ValidateSettings(settings);
 
             cts = new CancellationTokenSource();
             var token = cts.Token;
@@ -82,17 +83,23 @@ namespace 通用模拟器
 
             // HttpListener 前缀必须以 / 结尾
             var prefix = settings.Endpoint;
-            listener = new HttpListener();
-            listener.Prefixes.Add(prefix);
-            try { listener.Start(); }
+            var newListener = new HttpListener();
+            try
+            {
+                // 前缀格式非法（如 Host 里带了端口）会在 Add 时抛异常，必须一并纳入清理
+                newListener.Prefixes.Add(prefix);
+                newListener.Start();
+            }
             catch (Exception ex)
             {
+                try { newListener.Close(); } catch { }
                 listener = null;
                 cts.Dispose();
                 cts = null;
                 throw new InvalidOperationException(
                     $"无法监听 {prefix}：{ex.Message}。若改监听所有网卡，请以管理员身份运行或配置 URL ACL。", ex);
             }
+            listener = newListener;
 
             var httpTransport = new StreamableHttpServerTransport(logger) { Stateless = true };
             var httpServer = McpServer.Create(httpTransport, CreateOptions(), logger);
@@ -248,20 +255,18 @@ namespace 通用模拟器
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult
                 {
-                    Tools = McpToolRegistry.All.Where(t => IsToolVisible(t.Group)).Select(t => t.ToProtocolTool()).ToList()
+                    Tools = McpToolRegistry.All.Where(t => IsToolVisible(t)).Select(t => t.ToProtocolTool()).ToList()
                 }),
                 CallToolHandler = (ctx, ct) => DispatchAsync(ctx.Params, ct)
             }
         };
 
-        bool IsToolVisible(McpToolGroups group)
+        bool IsToolVisible(McpTool tool)
         {
-            if (!settings.ToolGroups.HasFlag(group)) return false;
-            return settings.AccessLevel switch
-            {
-                McpAccessLevel.ReadOnly => group is McpToolGroups.Read or McpToolGroups.Log,
-                _ => true
-            };
+            if (!settings.ToolGroups.HasFlag(tool.Group)) return false;
+            if (settings.AccessLevel != McpAccessLevel.ReadOnly) return true;
+            // 只读级别：只有真正无副作用的工具可用（clear_logs 会清空界面日志）
+            return tool.ReadOnly;
         }
 
         async ValueTask<CallToolResult> DispatchAsync(CallToolRequestParams? request, CancellationToken ct)
@@ -270,7 +275,7 @@ namespace 通用模拟器
             var tool = McpToolRegistry.All.FirstOrDefault(t => t.Name == request.Name);
             if (tool is null) return Error($"未知工具：{request.Name}");
             if (!settings.ToolGroups.HasFlag(tool.Group)) return Error($"工具「{tool.Name}」所属分组未启用");
-            if (settings.AccessLevel == McpAccessLevel.ReadOnly && tool.Group != McpToolGroups.Read && tool.Group != McpToolGroups.Log)
+            if (settings.AccessLevel == McpAccessLevel.ReadOnly && !tool.ReadOnly)
                 return Error("当前访问级别为只读，写操作不可用");
 
             // 运行中禁止改配置（完全级别除外，但仍需谨慎）
@@ -296,7 +301,15 @@ namespace 通用模拟器
                 else
                 {
                     json = await uiDispatcher.InvokeAsync(
-                        () => tool.Execute(vm, args), DispatcherPriority.Background).Task.ConfigureAwait(false);
+                        () =>
+                        {
+                            // 在 UI 线程上、真正执行前再检查一次：
+                            // 前面的检查发生在等待 toolGate 之前，期间用户可能已经启动了网络，
+                            // 那时“运行中禁止改配置”的约束就被绕过了
+                            if (tool.Group == McpToolGroups.ConfigWrite && vm.IsRunning && settings.AccessLevel != McpAccessLevel.Full)
+                                throw new InvalidOperationException("运行中禁止修改配置，请先停止");
+                            return tool.Execute(vm, args);
+                        }, DispatcherPriority.Background).Task.ConfigureAwait(false);
                 }
                 return Ok(json);
             }

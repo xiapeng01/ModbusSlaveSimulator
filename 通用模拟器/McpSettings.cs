@@ -74,8 +74,24 @@ namespace 通用模拟器
                 var settings = JsonConvert.DeserializeObject<McpSettings>(File.ReadAllText(SettingsFilePath));
                 return settings ?? new McpSettings();
             }
-            catch
+            catch (Exception ex)
             {
+                // 设置损坏时不能直接丢：先备份再回退默认值，否则下一次保存会覆盖用户原有设置
+                AppLogger.Exception("加载 MCP 设置失败", ex);
+                try
+                {
+                    if (File.Exists(SettingsFilePath))
+                    {
+                        var backup = System.IO.Path.Combine(SettingsDir,
+                            $"McpSettings.broken-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+                        File.Copy(SettingsFilePath, backup, overwrite: true);
+                        AppLogger.Warning($"原 MCP 设置已备份到：{backup}", nameof(Load));
+                    }
+                }
+                catch (Exception backupEx)
+                {
+                    AppLogger.Exception("备份损坏的 MCP 设置失败", backupEx, nameof(Load));
+                }
                 return new McpSettings();
             }
         }
@@ -83,7 +99,7 @@ namespace 通用模拟器
         public void Save()
         {
             Directory.CreateDirectory(SettingsDir);
-            File.WriteAllText(SettingsFilePath, JsonConvert.SerializeObject(this, Formatting.Indented));
+            AtomicFile.WriteAllText(SettingsFilePath, JsonConvert.SerializeObject(this, Formatting.Indented));
         }
     }
 }

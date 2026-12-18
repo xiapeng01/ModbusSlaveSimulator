@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Protocol;
 using Newtonsoft.Json;
@@ -14,7 +15,8 @@ namespace 通用模拟器
         public required string Description { get; init; }
         public required McpToolGroups Group { get; init; }
         public required string Schema { get; init; }
-        public bool ReadOnly => Group is McpToolGroups.Read or McpToolGroups.Log;
+        /// <summary>是否无副作用（用于 readOnlyHint 注解）。clear_logs 会清空界面日志，属于状态修改，不能算只读。</summary>
+        public bool ReadOnly => (Group is McpToolGroups.Read or McpToolGroups.Log) && Name != "clear_logs";
         public required Func<MainWindowViewModel, JsonElement, string> Execute { get; init; }
         /// <summary>需要等待异步操作完成的可选执行体；设置后优先于 Execute。</summary>
         public Func<MainWindowViewModel, JsonElement, Task<string>>? ExecuteAsync { get; init; }
@@ -187,51 +189,55 @@ namespace 通用模拟器
                 Execute = (vm, a) =>
                 {
                     var s = FindStation(vm, a) ?? throw new KeyNotFoundException("未找到站点");
-                    int address = GetInt(a, "address", -1);
-                    if (address < 0 || address > 65535) throw new ArgumentException("address 必须在 0~65535 之间");
-                    var dataType = GetString(a, "dataType", "UInt16");
-                    bool readOnly = string.Equals(GetString(a, "registerType", "ReadWrite"), "ReadOnly", StringComparison.OrdinalIgnoreCase);
+                    if (!Has(a, "address")) throw new ArgumentException("缺少 address");
+                    int address = GetAddress(a, "address", 0);
+                    if (!Has(a, "dataType")) throw new ArgumentException("缺少 dataType");
+                    var dataType = GetEnum(a, "dataType", EnumDataType.UInt16);
+                    var registerType = GetEnum(a, "registerType", EnumRegisterType.ReadWrite);
+                    bool readOnly = registerType == EnumRegisterType.ReadOnly;
                     var values = GetStringArray(a, "values");
                     if (values.Count == 0) throw new ArgumentException("values 不能为空");
+                    if (dataType == EnumDataType.String && values.Count != 1)
+                        throw new ArgumentException("String 类型只支持单个字符串");
+                    // 校验写入范围：Int32/UInt32/Float 占 2 个寄存器，String 按字节数折算
+                    EnsureWriteRange(dataType, address, values);
 
                     // 与后台 DoWork 共用同一把全局锁：既保证 Slave 引用一致，也避免 DataStore 并发写
                     lock (RuleRuntime.DataStoreLock)
                     {
                         var slave = s.Slave ?? throw new InvalidOperationException("站点尚未运行，请先启动网络并确认站点已启用");
-                        if (dataType.Equals("Bool", StringComparison.OrdinalIgnoreCase))
+                        switch (dataType)
                         {
-                            var vals = values.Select(v => v.Trim() is "1" or "true" or "True" || bool.TryParse(v, out var b) && b).ToArray();
-                            if (readOnly) slave.WriteBoolR(address, vals); else slave.WriteBoolRW(address, vals);
-                        }
-                        else if (dataType.Equals("String", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (readOnly) slave.WriteStringR(address, values[0]); else slave.WriteStringRW(address, values[0]);
-                        }
-                        else
-                        {
-                            var nums = values.Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-                            switch (dataType.ToLowerInvariant())
-                            {
-                                case "int16":
-                                    var v16 = nums.Select(x => (short)x).ToArray();
-                                    if (readOnly) slave.WriteInt16R(address, v16); else slave.WriteInt16RW(address, v16); break;
-                                case "uint16":
-                                    var vu16 = nums.Select(x => (ushort)x).ToArray();
-                                    if (readOnly) slave.WriteUInt16R(address, vu16); else slave.WriteUInt16RW(address, vu16); break;
-                                case "int32":
-                                    var v32 = nums.Select(x => (int)x).ToArray();
-                                    if (readOnly) slave.WriteInt32R(address, v32); else slave.WriteInt32RW(address, v32); break;
-                                case "uint32":
-                                    var vu32 = nums.Select(x => (uint)x).ToArray();
-                                    if (readOnly) slave.WriteUInt32R(address, vu32); else slave.WriteUInt32RW(address, vu32); break;
-                                case "float":
-                                    var vf = nums.Select(x => (float)x).ToArray();
-                                    if (readOnly) slave.WriteFloatR(address, vf); else slave.WriteFloatRW(address, vf); break;
-                                default: throw new ArgumentException($"不支持的数据类型：{dataType}");
-                            }
+                            case EnumDataType.Bool:
+                                var vals = values.Select(ParseBoolValue).ToArray();
+                                if (readOnly) slave.WriteBoolR(address, vals); else slave.WriteBoolRW(address, vals);
+                                break;
+                            case EnumDataType.String:
+                                if (readOnly) slave.WriteStringR(address, values[0]); else slave.WriteStringRW(address, values[0]);
+                                break;
+                            case EnumDataType.Int16:
+                                var v16 = values.Select(v => (short)ParseNumberInRange(v, short.MinValue, short.MaxValue, "Int16")).ToArray();
+                                if (readOnly) slave.WriteInt16R(address, v16); else slave.WriteInt16RW(address, v16);
+                                break;
+                            case EnumDataType.UInt16:
+                                var vu16 = values.Select(v => (ushort)ParseNumberInRange(v, ushort.MinValue, ushort.MaxValue, "UInt16")).ToArray();
+                                if (readOnly) slave.WriteUInt16R(address, vu16); else slave.WriteUInt16RW(address, vu16);
+                                break;
+                            case EnumDataType.Int32:
+                                var v32 = values.Select(v => (int)ParseNumberInRange(v, int.MinValue, int.MaxValue, "Int32")).ToArray();
+                                if (readOnly) slave.WriteInt32R(address, v32); else slave.WriteInt32RW(address, v32);
+                                break;
+                            case EnumDataType.UInt32:
+                                var vu32 = values.Select(v => (uint)ParseNumberInRange(v, uint.MinValue, uint.MaxValue, "UInt32")).ToArray();
+                                if (readOnly) slave.WriteUInt32R(address, vu32); else slave.WriteUInt32RW(address, vu32);
+                                break;
+                            case EnumDataType.Float:
+                                var vf = values.Select(v => (float)ParseNumberInRange(v, float.MinValue, float.MaxValue, "Float")).ToArray();
+                                if (readOnly) slave.WriteFloatR(address, vf); else slave.WriteFloatRW(address, vf);
+                                break;
                         }
                     }
-                    return Json(new { written = values.Count, address, dataType, stationId = s.Id.ToString() });
+                    return Json(new { written = values.Count, address, dataType = dataType.ToString(), stationId = s.Id.ToString() });
                 }
             },
 
@@ -266,7 +272,7 @@ namespace 通用模拟器
                 {
                     var n = new NetworkConfigModel();
                     if (Has(a, "name")) n.Name = GetString(a, "name", n.Name);
-                    if (Has(a, "protocol") && Enum.TryParse<EnumProtocolType>(GetString(a, "protocol", ""), true, out var p)) n.ProtocolType = p;
+                    n.ProtocolType = GetEnum(a, "protocol", n.ProtocolType);
                     n.Port = GetPort(a, "port", n.Port);
                     if (Has(a, "ip")) n.IP = GetString(a, "ip", n.IP);
                     if (Has(a, "portName")) n.PortName = GetString(a, "portName", n.PortName);
@@ -284,25 +290,37 @@ namespace 通用模拟器
                 Execute = (vm, a) =>
                 {
                     var n = ById(vm.NetworkList, GetString(a, "id", "")) ?? throw new KeyNotFoundException("未找到网络");
-                    if (Has(a, "name")) n.Name = GetString(a, "name", n.Name);
-                    if (Has(a, "enabled")) n.IsEnable = GetBool(a, "enabled", n.IsEnable);
-                    if (Has(a, "protocol") && Enum.TryParse<EnumProtocolType>(GetString(a, "protocol", ""), true, out var p)) n.ProtocolType = p;
-                    n.Port = GetPort(a, "port", n.Port);
-                    if (Has(a, "ip")) n.IP = GetString(a, "ip", n.IP);
-                    if (Has(a, "portName")) n.PortName = GetString(a, "portName", n.PortName);
+                    // 先算出全部新值并完成校验，确认无误后再一次性写回：
+                    // 否则校验失败时前面的字段已经改掉，返回“失败”却留下半更新状态
+                    var name = Has(a, "name") ? GetString(a, "name", n.Name) : n.Name;
+                    var enabled = GetBool(a, "enabled", n.IsEnable);
+                    var protocol = GetEnum(a, "protocol", n.ProtocolType);
+                    var port = GetPort(a, "port", n.Port);
+                    var ip = Has(a, "ip") ? GetString(a, "ip", n.IP) : n.IP;
+                    var portName = Has(a, "portName") ? GetString(a, "portName", n.PortName) : n.PortName;
+                    var baudRate = n.BaudRate;
                     if (Has(a, "baudRate"))
                     {
-                        var br = GetInt(a, "baudRate", n.BaudRate);
-                        if (br < 300 || br > 921600) throw new ArgumentException("baudRate 必须在 300~921600 之间");
-                        n.BaudRate = br;
+                        baudRate = GetInt(a, "baudRate", n.BaudRate);
+                        if (baudRate < 300 || baudRate > 921600) throw new ArgumentException("baudRate 必须在 300~921600 之间");
                     }
+                    var dataBits = n.DataBits;
                     if (Has(a, "dataBits"))
                     {
-                        var db = GetInt(a, "dataBits", n.DataBits);
-                        if (db < 5 || db > 8) throw new ArgumentException("dataBits 必须在 5~8 之间");
-                        n.DataBits = db;
+                        dataBits = GetInt(a, "dataBits", n.DataBits);
+                        if (dataBits < 5 || dataBits > 8) throw new ArgumentException("dataBits 必须在 5~8 之间");
                     }
-                    n.Interval = GetInterval(a, "interval", n.Interval, 10);
+                    var interval = GetInterval(a, "interval", n.Interval, 10);
+
+                    n.Name = name;
+                    n.IsEnable = enabled;
+                    n.ProtocolType = protocol;
+                    n.Port = port;
+                    n.IP = ip;
+                    n.PortName = portName;
+                    n.BaudRate = baudRate;
+                    n.DataBits = dataBits;
+                    n.Interval = interval;
                     return Json(new { id = n.Id.ToString(), name = n.Name });
                 }
             },
@@ -347,16 +365,24 @@ namespace 通用模拟器
                 Execute = (vm, a) =>
                 {
                     var s = FindStationById(vm, GetString(a, "stationId", ""), out var n) ?? throw new KeyNotFoundException("未找到站点");
+                    // 先算新值再写回：校验失败时不留下半更新状态
+                    var stationNo = s.StationNo;
                     if (Has(a, "stationNo"))
                     {
-                        int no = GetInt(a, "stationNo", s.StationNo);
-                        if (no < 1 || no > 247 || n!.StationList.Any(x => x != s && x.StationNo == no)) throw new ArgumentException("站号无效或已被占用");
-                        s.StationNo = no;
+                        stationNo = GetInt(a, "stationNo", s.StationNo);
+                        if (stationNo < 1 || stationNo > 247 || n!.StationList.Any(x => x != s && x.StationNo == stationNo))
+                            throw new ArgumentException("站号无效或已被占用");
                     }
-                    if (Has(a, "name")) s.Name = GetString(a, "name", s.Name);
-                    if (Has(a, "enabled")) s.IsEnable = GetBool(a, "enabled", s.IsEnable);
-                    s.Interval = GetInterval(a, "interval", s.Interval, 1);
-                    if (Has(a, "endian") && Enum.TryParse<EnumEndian>(GetString(a, "endian", ""), true, out var e)) s.Endian = e;
+                    var name = Has(a, "name") ? GetString(a, "name", s.Name) : s.Name;
+                    var enabled = GetBool(a, "enabled", s.IsEnable);
+                    var interval = GetInterval(a, "interval", s.Interval, 1);
+                    var endian = GetEnum(a, "endian", s.Endian);
+
+                    s.StationNo = stationNo;
+                    s.Name = name;
+                    s.IsEnable = enabled;
+                    s.Interval = interval;
+                    s.Endian = endian;
                     return Json(new { id = s.Id.ToString(), stationNo = s.StationNo, name = s.Name });
                 }
             },
@@ -384,10 +410,13 @@ namespace 通用模拟器
                     var s = FindStationById(vm, GetString(a, "stationId", ""), out _) ?? throw new KeyNotFoundException("未找到站点");
                     var r = new RulerModel { CanEdit = s.CanEdit, Name = $"规则{s.RulerList.Count + 1}" };
                     if (Has(a, "name")) r.Name = GetString(a, "name", r.Name);
-                    if (Has(a, "ruleType") && Enum.TryParse<EnumRulerType>(GetString(a, "ruleType", ""), true, out var rt)) r.RulerType = rt;
-                    if (Has(a, "dataType") && Enum.TryParse<EnumDataType>(GetString(a, "dataType", ""), true, out var dt)) r.DataType = dt;
+                    r.RulerType = GetEnum(a, "ruleType", r.RulerType);
+                    r.DataType = GetEnum(a, "dataType", r.DataType);
                     r.StartAddress = GetAddress(a, "address", r.StartAddress);
                     r.Length = GetLength(a, "length", r.Length);
+                    // 与界面一致的业务校验：避免“创建成功、但规则在运行期永远不工作”
+                    var error = r.Validate();
+                    if (error is not null) throw new ArgumentException(error);
                     s.RulerList.Add(r);
                     s.SelectedRuler = r;
                     return Json(new { id = r.Id.ToString(), name = r.Name });
@@ -401,21 +430,70 @@ namespace 通用模拟器
                 Execute = (vm, a) =>
                 {
                     var r = FindRule(vm, GetString(a, "ruleId", "")) ?? throw new KeyNotFoundException("未找到规则");
-                    if (Has(a, "name")) r.Name = GetString(a, "name", r.Name);
-                    if (Has(a, "enabled")) r.IsEnable = GetBool(a, "enabled", r.IsEnable);
-                    if (Has(a, "ruleType") && Enum.TryParse<EnumRulerType>(GetString(a, "ruleType", ""), true, out var rt)) r.RulerType = rt;
-                    if (Has(a, "dataType") && Enum.TryParse<EnumDataType>(GetString(a, "dataType", ""), true, out var dt)) r.DataType = dt;
-                    if (Has(a, "registerType") && Enum.TryParse<EnumRegisterType>(GetString(a, "registerType", ""), true, out var reg)) r.RegisterType = reg;
-                    r.StartAddress = GetAddress(a, "address", r.StartAddress);
-                    r.Length = GetLength(a, "length", r.Length);
-                    r.Scale = GetFinite(a, "scale", r.Scale);
-                    r.Offset = GetFinite(a, "offset", r.Offset);
-                    if (Has(a, "pumpInputSource") && Enum.TryParse<EnumPumpInputSource>(GetString(a, "pumpInputSource", ""), true, out var pis)) r.PumpInputSource = pis;
-                    if (Has(a, "inputNetworkId") && Guid.TryParse(GetString(a, "inputNetworkId", ""), out var ing)) r.InputNetworkId = ing;
-                    if (Has(a, "inputStationId") && Guid.TryParse(GetString(a, "inputStationId", ""), out var ins)) r.InputStationId = ins;
-                    if (Has(a, "pumpOutputTarget") && Enum.TryParse<EnumPumpOutputTarget>(GetString(a, "pumpOutputTarget", ""), true, out var pot)) r.PumpOutputTarget = pot;
-                    if (Has(a, "targetNetworkId") && Guid.TryParse(GetString(a, "targetNetworkId", ""), out var tng)) r.TargetNetworkId = tng;
-                    if (Has(a, "targetStationId") && Guid.TryParse(GetString(a, "targetStationId", ""), out var tst)) r.TargetStationId = tst;
+                    // 快照将被修改的字段：任何一步失败都原样还原，避免返回“失败”却留下半更新状态
+                    var oldName = r.Name;
+                    var oldEnable = r.IsEnable;
+                    var oldType = r.RulerType;
+                    var oldDataType = r.DataType;
+                    var oldRegisterType = r.RegisterType;
+                    var oldAddress = r.StartAddress;
+                    var oldLength = r.Length;
+                    var oldScale = r.Scale;
+                    var oldOffset = r.Offset;
+                    var oldPumpInput = r.PumpInputSource;
+                    var oldPumpOutput = r.PumpOutputTarget;
+                    var oldInputNet = r.InputNetworkId;
+                    var oldInputSta = r.InputStationId;
+                    var oldTargetNet = r.TargetNetworkId;
+                    var oldTargetSta = r.TargetStationId;
+
+                    try
+                    {
+                        if (Has(a, "name")) r.Name = GetString(a, "name", r.Name);
+                        if (Has(a, "enabled")) r.IsEnable = GetBool(a, "enabled", r.IsEnable);
+                        r.RulerType = GetEnum(a, "ruleType", r.RulerType);
+                        r.DataType = GetEnum(a, "dataType", r.DataType);
+                        r.RegisterType = GetEnum(a, "registerType", r.RegisterType);
+                        r.StartAddress = GetAddress(a, "address", r.StartAddress);
+                        r.Length = GetLength(a, "length", r.Length);
+                        r.Scale = GetFinite(a, "scale", r.Scale);
+                        r.Offset = GetFinite(a, "offset", r.Offset);
+                        r.PumpInputSource = GetEnum(a, "pumpInputSource", r.PumpInputSource);
+                        r.PumpOutputTarget = GetEnum(a, "pumpOutputTarget", r.PumpOutputTarget);
+                        // GUID 参数：空字符串表示清除引用，非法格式直接报错（原来会被静默忽略）
+                        r.InputNetworkId = GetGuid(a, "inputNetworkId", r.InputNetworkId);
+                        r.InputStationId = GetGuid(a, "inputStationId", r.InputStationId);
+                        r.TargetNetworkId = GetGuid(a, "targetNetworkId", r.TargetNetworkId);
+                        r.TargetStationId = GetGuid(a, "targetStationId", r.TargetStationId);
+
+                        // 跨站引用必须指向实际存在的（网络, 站点），否则运行期静默失效
+                        if (r.PumpInputSource == EnumPumpInputSource.OtherStation)
+                            EnsureStationRef(vm, r.InputNetworkId, r.InputStationId, "输入源");
+                        if (r.PumpOutputTarget == EnumPumpOutputTarget.OtherStation)
+                            EnsureStationRef(vm, r.TargetNetworkId, r.TargetStationId, "输出目标");
+                        // 与界面一致的业务校验：长度、地址范围、规则类型组合
+                        var error = r.Validate();
+                        if (error is not null) throw new ArgumentException(error);
+                    }
+                    catch
+                    {
+                        r.Name = oldName;
+                        r.IsEnable = oldEnable;
+                        r.RulerType = oldType;
+                        r.DataType = oldDataType;
+                        r.RegisterType = oldRegisterType;
+                        r.StartAddress = oldAddress;
+                        r.Length = oldLength;
+                        r.Scale = oldScale;
+                        r.Offset = oldOffset;
+                        r.PumpInputSource = oldPumpInput;
+                        r.PumpOutputTarget = oldPumpOutput;
+                        r.InputNetworkId = oldInputNet;
+                        r.InputStationId = oldInputSta;
+                        r.TargetNetworkId = oldTargetNet;
+                        r.TargetStationId = oldTargetSta;
+                        throw;
+                    }
                     return Json(new { id = r.Id.ToString(), name = r.Name });
                 }
             },
@@ -535,17 +613,74 @@ namespace 通用模拟器
             => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out _);
 
         static string GetString(JsonElement a, string name, string fallback)
-            => Has(a, name) ? a.GetProperty(name).ToString() : fallback;
+        {
+            if (!Has(a, name)) return fallback;
+            var el = a.GetProperty(name);
+            if (el.ValueKind == JsonValueKind.Null) return fallback;
+            if (el.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                throw new ArgumentException($"{name} 必须是字符串");
+            return el.ToString();
+        }
 
+        /// <summary>读取整数：类型不符时直接报错，不再静默回退默认值（否则 port:"abc" 会被悄悄当成 502）</summary>
         static int GetInt(JsonElement a, string name, int fallback)
-            => Has(a, name) && int.TryParse(a.GetProperty(name).ToString(), out var v) ? v : fallback;
+        {
+            if (!Has(a, name)) return fallback;
+            var el = a.GetProperty(name);
+            if (el.ValueKind == JsonValueKind.Null) return fallback;
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var num)) return num;
+            if (el.ValueKind == JsonValueKind.String &&
+                int.TryParse(el.GetString(), System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed)) return parsed;
+            throw new ArgumentException($"{name} 必须是整数");
+        }
 
         static double GetDouble(JsonElement a, string name, double fallback)
-            => Has(a, name) && double.TryParse(a.GetProperty(name).ToString(), System.Globalization.NumberStyles.Any,
-                   System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : fallback;
+        {
+            if (!Has(a, name)) return fallback;
+            var el = a.GetProperty(name);
+            if (el.ValueKind == JsonValueKind.Null) return fallback;
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var num)) return num;
+            if (el.ValueKind == JsonValueKind.String &&
+                double.TryParse(el.GetString(), System.Globalization.NumberStyles.Any,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed)) return parsed;
+            throw new ArgumentException($"{name} 必须是数值");
+        }
 
         static bool GetBool(JsonElement a, string name, bool fallback)
-            => Has(a, name) && bool.TryParse(a.GetProperty(name).ToString(), out var v) ? v : fallback;
+        {
+            if (!Has(a, name)) return fallback;
+            var el = a.GetProperty(name);
+            if (el.ValueKind == JsonValueKind.Null) return fallback;
+            if (el.ValueKind == JsonValueKind.True) return true;
+            if (el.ValueKind == JsonValueKind.False) return false;
+            if (el.ValueKind == JsonValueKind.String && bool.TryParse(el.GetString(), out var parsed)) return parsed;
+            throw new ArgumentException($"{name} 必须是布尔值");
+        }
+
+        /// <summary>
+        /// 读取枚举：非法文本或未定义的值直接报错。
+        /// Enum.TryParse 会接受 "2" 这类数字串并写入未定义的枚举值（协议 2 已废弃），必须显式拦掉
+        /// </summary>
+        static T GetEnum<T>(JsonElement a, string name, T fallback) where T : struct, Enum
+        {
+            if (!Has(a, name)) return fallback;
+            var raw = GetString(a, name, "").Trim();
+            if (raw.Length == 0) throw new ArgumentException($"{name} 不能为空");
+            if (!Enum.TryParse<T>(raw, true, out var value) || !Enum.IsDefined(value))
+                throw new ArgumentException($"{name} 取值无效：{raw}（可选：{string.Join("、", Enum.GetNames<T>())}）");
+            return value;
+        }
+
+        /// <summary>读取 GUID：空字符串表示清除引用，非法格式直接报错</summary>
+        static Guid GetGuid(JsonElement a, string name, Guid fallback)
+        {
+            if (!Has(a, name)) return fallback;
+            var raw = GetString(a, name, "").Trim();
+            if (raw.Length == 0) return Guid.Empty;   // 显式清空引用
+            if (!Guid.TryParse(raw, out var g)) throw new ArgumentException($"{name} 必须是合法 GUID");
+            return g;
+        }
 
         // ===== 带范围校验的参数读取，避免非法值写入配置并持久化 =====
         static int GetPort(JsonElement a, string name, int fallback)
@@ -591,6 +726,74 @@ namespace 通用模拟器
             var el = a.GetProperty(name);
             if (el.ValueKind == JsonValueKind.Array) return el.EnumerateArray().Select(x => x.ToString()).ToList();
             return new List<string> { el.ToString() };
+        }
+
+        // ===== 写入值解析与范围校验 =====
+        static bool ParseBoolValue(string raw)
+        {
+            var t = raw.Trim();
+            if (t is "1" or "true" or "True" or "TRUE") return true;
+            if (t is "0" or "false" or "False" or "FALSE") return false;
+            if (bool.TryParse(t, out var b)) return b;
+            throw new ArgumentException($"布尔值无效：{raw}（可用 1/0/true/false）");
+        }
+
+        static double ParseNumber(string raw)
+        {
+            if (!double.TryParse(raw, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var v)
+                || double.IsNaN(v) || double.IsInfinity(v))
+                throw new ArgumentException($"数值无效：{raw}");
+            return v;
+        }
+
+        static double ParseNumberInRange(string raw, double min, double max, string typeName)
+        {
+            var v = ParseNumber(raw);
+            if (v < min || v > max)
+                throw new ArgumentException($"{typeName} 数值超出范围：{raw}（允许 {min}~{max}）");
+            return v;
+        }
+
+        /// <summary>
+        /// 校验写入范围不越界：Int32/UInt32/Float 每值占 2 个寄存器，Bool/Int16/UInt16 每值 1 个，
+        /// String 按 UTF8 字节数折算寄存器。规则侧同样要求 StartAddress + Length*字长 ≤ 65536
+        /// </summary>
+        static void EnsureWriteRange(EnumDataType dataType, int address, IReadOnlyList<string> values)
+        {
+            int words = dataType switch
+            {
+                EnumDataType.Int32 or EnumDataType.UInt32 or EnumDataType.Float => 2,
+                EnumDataType.Bool or EnumDataType.Int16 or EnumDataType.UInt16 => 1,
+                _ => 0,
+            };
+            if (words > 0)
+            {
+                long span = (long)address + (long)words * values.Count;
+                if (span > 65536)
+                    throw new ArgumentException($"写入范围越界：address {address} + {words * values.Count} 个寄存器超过 65536");
+                return;
+            }
+            // String：每寄存器 2 字节
+            long bytes = values.Sum(v => Encoding.UTF8.GetByteCount(v));
+            long regs = (bytes + 1) / 2;
+            if (address + regs > 65536)
+                throw new ArgumentException($"写入范围越界：address {address} + {regs} 个寄存器超过 65536");
+        }
+
+        /// <summary>跨站引用必须指向实际存在的（网络, 站点）组合，避免写入悬空引用</summary>
+        static void EnsureStationRef(MainWindowViewModel vm, Guid networkId, Guid stationId, string label)
+        {
+            if (networkId == Guid.Empty && stationId == Guid.Empty) return;
+            if (networkId == Guid.Empty || stationId == Guid.Empty)
+                throw new ArgumentException($"{label} 的 networkId 与 stationId 必须同时提供");
+            foreach (var n in vm.NetworkList)
+            {
+                if (n.Id != networkId) continue;
+                if (n.StationList.Any(s => s.Id == stationId)) return;
+                throw new ArgumentException($"{label} 的站点不存在于指定网络中");
+            }
+            throw new ArgumentException($"{label} 的网络不存在");
         }
 
         static string Json(object value) => JsonConvert.SerializeObject(value, Formatting.Indented);

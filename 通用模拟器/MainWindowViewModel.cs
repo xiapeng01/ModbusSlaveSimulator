@@ -38,6 +38,7 @@ namespace 通用模拟器
         /// </summary>
         internal Task? RequestStopForMcp()
         {
+            if (disposed) return null;
             if (cts is null) return null;
             if (StopCommand is CommunityToolkit.Mvvm.Input.AsyncRelayCommand asyncCmd)
             {
@@ -66,6 +67,17 @@ namespace 通用模拟器
             if (service.IsRunning)
             {
                 service.Stop();
+                // 关闭后落盘：否则下次启动会按旧的 Enabled=true 又自动开启 MCP
+                try
+                {
+                    var settings = McpSettings.Load();
+                    settings.Enabled = false;
+                    settings.Save();
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Exception("保存 MCP 关闭状态失败", ex, nameof(ToggleMcp));
+                }
             }
             else
             {
@@ -155,7 +167,7 @@ namespace 通用模拟器
             try
             {
                 var file = new ParameterFile { Name = ConfigName, NetworkList = NetworkList };
-                File.WriteAllText(dlg.FileName, file.ToJson(Formatting.Indented));
+                AtomicFile.WriteAllText(dlg.FileName, file.ToJson(Formatting.Indented));
                 MessageBox.Show("导出成功。", "导出参数", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
@@ -297,21 +309,37 @@ namespace 通用模拟器
             cts = null;
             if (source is null) return;
             source.Cancel();
-            // 非阻塞：后台任务退出后自行释放 CTS，避免关闭窗口时 UI 卡住最多 3 秒
             var oldTasks = tasks.ToArray();
             tasks.Clear();
-            _ = Task.Run(async () =>
-            {
-                try { await Task.WhenAll(oldTasks).ConfigureAwait(false); } catch { }
-                try { source.Dispose(); } catch { }
-            });
+            // 有界等待网络任务退出：确保监听/串口在进程退出前被释放。
+            // 完全不等会让进程先退出，端口可能被系统保留一段时间，下一次启动报“端口被占用”
+            try { Task.WaitAll(oldTasks, TimeSpan.FromSeconds(2)); } catch { }
+            // 任务都已退出才释放 CTS：仍有任务在跑时提前释放，
+            // 会让 DoWork 里 Task.Delay 注册取消回调抛 ObjectDisposedException
+            try { if (oldTasks.All(t => t.IsCompleted)) source.Dispose(); } catch { }
         }
 
         public MainWindowViewModel()
         {
             stationsChangedHandler = (_, __) =>
             {
-                if (!suppressStationTargetRefresh) RefreshStationTargets();
+                if (suppressStationTargetRefresh) return;
+                // 后台线程（DoWork 停止时恢复 CanEdit）也会触发这条通知链，
+                // 而 RefreshStationTargets 会改动 UI 绑定的集合，必须切回 UI 线程执行
+                var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                if (dispatcher is not null && !dispatcher.CheckAccess())
+                {
+                    try
+                    {
+                        dispatcher.BeginInvoke(() =>
+                        {
+                            if (!suppressStationTargetRefresh) RefreshStationTargets();
+                        });
+                    }
+                    catch { }
+                    return;
+                }
+                RefreshStationTargets();
             };
             networkListChangedHandler = (_, __) =>
             {
@@ -421,6 +449,7 @@ namespace 通用模拟器
         [RelayCommand]
         void Start()
         {
+            if (disposed) return;
             if (cts is not null) return;
             // 启动前校验配置：UI 路径弹窗提示，MCP 走 TryStartForMcp 返回错误信息
             var error = ValidateConfiguration();
@@ -435,6 +464,7 @@ namespace 通用模拟器
         /// <summary>MCP start_all 使用：不弹模态框，校验失败返回错误文本，成功返回 null。</summary>
         internal string? TryStartForMcp()
         {
+            if (disposed) return "应用已退出，无法启动";
             if (cts is not null) return "当前已在运行";
             var error = ValidateConfiguration();
             if (error is not null) return error;
@@ -444,6 +474,7 @@ namespace 通用模拟器
 
         void StartCore()
         {
+            if (disposed) return;
             if (cts is not null) return;
             AppLogger.Info($"启动所有网络（共 {NetworkList.Count} 个）", nameof(Start));
 
@@ -572,18 +603,49 @@ namespace 通用模拟器
         // 旧版本（安装在哪就存哪）的遗留位置，仅用于首次迁移
         static string LegacySettingPath => Path.Combine(AppContext.BaseDirectory, fileName);
 
+        /// <summary>配置加载失败（原文件损坏）：退出保存时不能直接覆盖原文件，否则用户配置被清空</summary>
+        bool settingLoadFailed;
+        /// <summary>损坏的原配置文件是否已成功备份</summary>
+        bool settingBackupOk;
+
         public void SaveSetting()
         {
             try
             {
                 Directory.CreateDirectory(AppDataDir);
                 var file = new ParameterFile { Name = ConfigName, NetworkList = NetworkList };
-                File.WriteAllText(SettingPath, file.ToJson());
+                var target = SettingPath;
+                if (settingLoadFailed && !settingBackupOk)
+                {
+                    // 原文件损坏且没能备份：写到恢复文件，绝不覆盖用户原始数据
+                    target = SettingPath + ".recovered";
+                    AppLogger.Warning($"原配置文件未能备份，当前配置已保存到 {target}", nameof(SaveSetting));
+                }
+                AtomicFile.WriteAllText(target, file.ToJson());
             }
             catch (Exception ex)
             {
                 AppLogger.Exception("保存配置失败", ex);
                 throw new IOException($"保存配置失败：{ex.Message}", ex);
+            }
+        }
+
+        /// <summary>加载失败时备份损坏的配置文件，保证退出保存不会把用户原始数据覆盖掉</summary>
+        void BackupBrokenSettingFile()
+        {
+            settingBackupOk = false;
+            try
+            {
+                if (!File.Exists(SettingPath)) { settingBackupOk = true; return; }
+                var backup = Path.Combine(AppDataDir,
+                    $"{Path.GetFileNameWithoutExtension(fileName)}.broken-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+                File.Copy(SettingPath, backup, overwrite: true);
+                settingBackupOk = true;
+                AppLogger.Warning($"原配置文件已损坏，已备份到：{backup}", nameof(LoadSetting));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Exception("备份损坏的配置文件失败", ex);
             }
         }
 
@@ -608,13 +670,17 @@ namespace 通用模拟器
                     NetworkList.Clear();
                     foreach (var item in list)
                     {
+                        if (item is null) continue;
                         NetworkList.Add(item);
                     }
                 }
             }
             catch (Exception ex)
             {
-                // 启动加载失败不能阻断程序：只记录日志，继续使用默认/当前配置
+                // 启动加载失败不能阻断程序：只记录日志，继续使用默认/当前配置；
+                // 但必须备份原文件——否则退出时会把空配置写回，把用户数据清掉
+                settingLoadFailed = true;
+                BackupBrokenSettingFile();
                 AppLogger.Exception("加载本地配置失败", ex);
             }
         }
@@ -632,47 +698,112 @@ namespace 通用模拟器
         void EnsureIds(IEnumerable<NetworkConfigModel> list)
         {
             var all = list.ToList();
-            var networkIds = new HashSet<Guid>();
-            var stationIds = new HashSet<Guid>();
-            var rulerIds = new HashSet<Guid>();
-            // 记录被改写的 Id：重复时保留第一个，其余需重映射规则中的引用
-            var networkRenames = new Dictionary<Guid, Guid>();
-            var stationRenames = new Dictionary<Guid, Guid>();
 
+            // 第一步：记录改写前的 (网络 Id, 站点 Id) → 站点对象。
+            // 重复 GUID 时同一键可能对应多个对象，因此保留列表，供后面按“引用实际指向谁”解析
+            var candidates = new Dictionary<(Guid netId, Guid staId), List<StationInformationModel>>();
+            var stationOwner = new Dictionary<StationInformationModel, NetworkConfigModel>();
+            var originalNetworkIds = new Dictionary<NetworkConfigModel, Guid>();
             foreach (var network in all)
             {
-                var oldNetId = network.Id;
-                if (network.Id == Guid.Empty || !networkIds.Add(network.Id))
-                {
-                    network.Id = Guid.NewGuid();
-                    // 空 Guid 表示“未配置”，不是有效引用目标，不做映射；
-                    // 重复 Id 时第一个保留原值，后续重复项才登记映射。
-                    if (oldNetId != Guid.Empty) networkRenames.TryAdd(oldNetId, network.Id);
-                }
+                if (network is null) continue;
+                originalNetworkIds[network] = network.Id;
+                if (network.StationList is null) continue;
                 foreach (var station in network.StationList)
                 {
-                    var oldStaId = station.Id;
-                    if (station.Id == Guid.Empty || !stationIds.Add(station.Id))
+                    if (station is null) continue;
+                    stationOwner[station] = network;
+                    var key = (network.Id, station.Id);
+                    if (!candidates.TryGetValue(key, out var bucket))
                     {
-                        station.Id = Guid.NewGuid();
-                        if (oldStaId != Guid.Empty) stationRenames.TryAdd(oldStaId, station.Id);
+                        bucket = new List<StationInformationModel>();
+                        candidates[key] = bucket;
                     }
-                    foreach (var ruler in station.RulerList)
-                        if (ruler.Id == Guid.Empty || !rulerIds.Add(ruler.Id)) ruler.Id = Guid.NewGuid();
+                    bucket.Add(station);
                 }
             }
 
-            // Id 改写后，规则的跨站引用必须同步到新 Id，否则引用悬空或指向错误站点
-            if (networkRenames.Count == 0 && stationRenames.Count == 0) return;
+            // 第二步：补齐/去重各级 Id（空 Id 与重复 Id 重新生成），并记录每个对象的新 Id
+            var networkIds = new HashSet<Guid>();
+            var stationIds = new HashSet<Guid>();
+            var rulerIds = new HashSet<Guid>();
+            var newNetworkIds = new Dictionary<NetworkConfigModel, Guid>();
+            var newStationIds = new Dictionary<StationInformationModel, Guid>();
+
             foreach (var network in all)
+            {
+                if (network is null) continue;
+                if (network.Id == Guid.Empty || !networkIds.Add(network.Id)) network.Id = Guid.NewGuid();
+                newNetworkIds[network] = network.Id;
+                if (network.StationList is null) continue;
                 foreach (var station in network.StationList)
+                {
+                    if (station is null) continue;
+                    if (station.Id == Guid.Empty || !stationIds.Add(station.Id)) station.Id = Guid.NewGuid();
+                    newStationIds[station] = station.Id;
+                    if (station.RulerList is null) continue;
                     foreach (var ruler in station.RulerList)
                     {
-                        if (networkRenames.TryGetValue(ruler.InputNetworkId, out var inNet)) ruler.InputNetworkId = inNet;
-                        if (stationRenames.TryGetValue(ruler.InputStationId, out var inSta)) ruler.InputStationId = inSta;
-                        if (networkRenames.TryGetValue(ruler.TargetNetworkId, out var tgNet)) ruler.TargetNetworkId = tgNet;
-                        if (stationRenames.TryGetValue(ruler.TargetStationId, out var tgSta)) ruler.TargetStationId = tgSta;
+                        if (ruler is null) continue;
+                        if (ruler.Id == Guid.Empty || !rulerIds.Add(ruler.Id)) ruler.Id = Guid.NewGuid();
                     }
+                }
+            }
+
+            // 第三步：把规则的跨站引用换算到新 Id。
+            // 不能用“旧 Id → 新 Id”的全局字典：重复 GUID 时旧 Id 同时属于“保留原值的对象”和“被改名的对象”，
+            // 全局替换会把指向保留对象的引用改指到被改名的对象上（写到了别的站点）
+            foreach (var network in all)
+            {
+                if (network is null) continue;
+                if (network.StationList is null) continue;
+                foreach (var station in network.StationList)
+                {
+                    if (station is null) continue;
+                    if (station.RulerList is null) continue;
+                    foreach (var ruler in station.RulerList)
+                    {
+                        if (ruler is null) continue;
+                        var input = ResolveRef(ruler.InputNetworkId, ruler.InputStationId, network);
+                        if (input is not null)
+                        {
+                            ruler.InputNetworkId = input.Value.netId;
+                            ruler.InputStationId = input.Value.staId;
+                        }
+                        var target = ResolveRef(ruler.TargetNetworkId, ruler.TargetStationId, network);
+                        if (target is not null)
+                        {
+                            ruler.TargetNetworkId = target.Value.netId;
+                            ruler.TargetStationId = target.Value.staId;
+                        }
+                    }
+                }
+            }
+
+            // 解析一条引用：先确定它指向哪个具体对象，再换算成改写后的 Id
+            (Guid netId, Guid staId)? ResolveRef(Guid refNetId, Guid refStaId, NetworkConfigModel owner)
+            {
+                if (refNetId == Guid.Empty && refStaId == Guid.Empty) return null;
+
+                // 只引用网络（未指定站点）
+                if (refStaId == Guid.Empty)
+                {
+                    NetworkConfigModel? net = null;
+                    // 优先取规则所属网络：重复网络 Id 时它才是这条引用最可能指向的对象
+                    if (originalNetworkIds.TryGetValue(owner, out var ownerOldId) && ownerOldId == refNetId)
+                        net = owner;
+                    else
+                        net = all.FirstOrDefault(n => originalNetworkIds.TryGetValue(n, out var id) && id == refNetId);
+                    if (net is null) return null;
+                    return (newNetworkIds[net], Guid.Empty);
+                }
+
+                if (!candidates.TryGetValue((refNetId, refStaId), out var bucket) || bucket.Count == 0) return null;
+                // 同一站点 Id 可能在多个网络重复：优先取规则所属网络内的站点（“本网络引用”的常见语义）
+                var target = bucket.FirstOrDefault(s => stationOwner.TryGetValue(s, out var o) && o == owner) ?? bucket[0];
+                if (!stationOwner.TryGetValue(target, out var targetNet)) return null;
+                return (newNetworkIds[targetNet], newStationIds[target]);
+            }
         }
 
         bool refreshingStationTargets;

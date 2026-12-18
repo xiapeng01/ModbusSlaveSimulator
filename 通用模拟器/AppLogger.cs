@@ -74,8 +74,10 @@ namespace 通用模拟器
 
         static AppLogger()
         {
+            // StartNew(方法组) 返回的是 Task<Task> 外壳：直接 Wait 只会等到外壳结束，
+            // 不会等内层写循环跑完，退出时残留的日志就可能丢失。Unwrap 后才是真正等待
             writerTask = Task.Factory.StartNew(WriterLoop, cts.Token,
-                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         }
 
         public static void Info(string message, [CallerMemberName] string source = "") =>

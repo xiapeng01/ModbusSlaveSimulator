@@ -75,5 +75,26 @@ namespace 通用模拟器
                 if (stationMap.TryGetValue(r.InputStationId, out var isId)) r.InputStationId = isId;
             }
         }
+
+        /// <summary>
+        /// 批量复制站点时重映射引用：副本规则里“指向同批被复制站点”的引用改指副本站点，
+        /// 否则复制出的站点仍指向原站点，原站点删除后引用即悬空。
+        /// </summary>
+        public static void RemapBatchStationRefs(IEnumerable<StationInformationModel> copies,
+            Guid networkId, IReadOnlyDictionary<Guid, Guid> stationIdMap)
+        {
+            foreach (var copy in copies)
+            {
+                if (copy is null) continue;
+                foreach (var ruler in copy.RulerList)
+                {
+                    if (ruler is null) continue;
+                    if (ruler.TargetNetworkId == networkId && stationIdMap.TryGetValue(ruler.TargetStationId, out var tNew))
+                        ruler.TargetStationId = tNew;
+                    if (ruler.InputNetworkId == networkId && stationIdMap.TryGetValue(ruler.InputStationId, out var iNew))
+                        ruler.InputStationId = iNew;
+                }
+            }
+        }
     }
 }

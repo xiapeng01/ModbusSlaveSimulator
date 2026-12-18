@@ -101,16 +101,13 @@ namespace 通用模拟器
             try
             {
                 var settings = Collect();
+                // 先落盘：保存失败时服务保持原状，界面与实际状态不会出现不一致
+                settings.Save();
                 if (vm.McpService?.IsRunning == true)
                 {
-                    // 正在运行时：地址/端口/传输变更需重启服务才能生效
-                    var old = vm.McpService.Settings;
-                    bool needRestart = old.Transport != settings.Transport || old.Host != settings.Host ||
-                                       old.Port != settings.Port || old.Path != settings.Path || old.Token != settings.Token;
+                    // 正在运行时：先停服务，再按“启用”勾选决定是否重启（取消勾选即保持关闭）
                     vm.McpService.Stop();
-                    settings.Enabled = true;
-                    settings.Save();
-                    if (needRestart || settings.Enabled)
+                    if (settings.Enabled)
                     {
                         try { vm.McpService.Start(settings); }
                         catch (Exception ex)
@@ -120,17 +117,13 @@ namespace 通用模拟器
                         }
                     }
                 }
-                else
+                else if (settings.Enabled)
                 {
-                    settings.Save();
-                    if (settings.Enabled)
+                    try { vm.McpService?.Start(settings); }
+                    catch (Exception ex)
                     {
-                        try { vm.McpService?.Start(settings); }
-                        catch (Exception ex)
-                        {
-                            MessageBox.Show($"设置已保存，但服务启动失败：{ex.Message}", "MCP",
-                                MessageBoxButton.OK, MessageBoxImage.Warning);
-                        }
+                        MessageBox.Show($"设置已保存，但服务启动失败：{ex.Message}", "MCP",
+                            MessageBoxButton.OK, MessageBoxImage.Warning);
                     }
                 }
                 vm.RefreshMcpStatus();
@@ -141,6 +134,9 @@ namespace 通用模拟器
             catch (Exception ex)
             {
                 MessageBox.Show(ex.Message, "保存失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                // 保存失败时也刷新状态：服务可能已经被停止，界面不能还显示“运行中”
+                vm.RefreshMcpStatus();
+                RefreshStatus();
             }
         }
 
