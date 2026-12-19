@@ -207,6 +207,13 @@ static class Program
         AssertEqual("Portable-FD.zip", name, "自动升级应定位到便携包");
         Assert(size > 0, "未取到便携包大小");
 
+        // 发布页地址必须带 v 前缀的标签：历史上剥掉 v 后拼出的地址是 404，
+        // 用户点「查看完整发布说明」就直接落到 GitHub 404 页面。
+        var releaseUrl = (string)GetProp(info!, "ReleaseUrl")!;
+        Console.WriteLine($"      [诊断] 发布页={releaseUrl}");
+        Assert(releaseUrl.Contains($"/releases/tag/{latestTag}", StringComparison.OrdinalIgnoreCase),
+            $"发布页地址必须指向带 v 的发布标签，否则会 404：{releaseUrl}");
+
         // 校验和必须能对上：没有校验和等于放弃了完整性保护
         Assert(!string.IsNullOrWhiteSpace(sha), "未取到 SHA-256 校验和");
 
