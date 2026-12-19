@@ -38,13 +38,14 @@ namespace 通用模拟器
             if (UpdateHelper.IsHelperMode(e.Args))
             {
                 helperMode = true;
-                if (!UpdateHelper.TryGetArgs(e.Args, out var staging, out var target, out var mainPid, out var noLaunch))
+                if (!UpdateHelper.TryGetArgs(e.Args, out var staging, out var target,
+                        out var mainPid, out var noLaunch, out var elevated))
                 {
                     AppLogger.Error("升级助手：参数无效", nameof(App));
                     Shutdown(2);
                     return;
                 }
-                Shutdown(UpdateHelper.Run(staging, target, mainPid, noLaunch));
+                Shutdown(UpdateHelper.Run(staging, target, mainPid, noLaunch, elevated));
                 return;
             }
 

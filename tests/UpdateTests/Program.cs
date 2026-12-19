@@ -48,7 +48,9 @@ static class Program
             await Run("update_variant_switch", UpdateVariantSwitch);
             await Run("update_zip_upgrade_chain", UpdateZipUpgradeChain);
             await Run("update_helper_upgrade_chain", UpdateHelperUpgradeChain);
-            await Run("update_asset_selection_by_deployment", UpdateAssetSelectionByDeployment);
+            await Run("update_asset_selection_is_zip_only", UpdateAssetSelectionIsZipOnly);
+            await Run("update_helper_elevation_arg", UpdateHelperElevationArg);
+            await Run("update_helper_elevation_startinfo", UpdateHelperElevationStartInfo);
         }
         catch (Exception ex)
         {
@@ -69,12 +71,13 @@ static class Program
     /// </summary>
     static int RunAsHelper(string[] args)
     {
-        if (!UpdateHelper.TryGetArgs(args, out var staging, out var target, out var pid, out var noLaunch))
+        if (!UpdateHelper.TryGetArgs(args, out var staging, out var target, out var pid,
+                out var noLaunch, out var elevated))
         {
             Console.Error.WriteLine("升级助手参数无效");
             return 2;
         }
-        return UpdateHelper.Run(staging, target, pid, noLaunch);
+        return UpdateHelper.Run(staging, target, pid, noLaunch, elevated);
     }
 
     /// <summary>
@@ -149,10 +152,6 @@ static class Program
 
     static Version CurrentVersion => (Version)InvokeStatic("get_CurrentVersion")!;
 
-    /// <summary>当前运行环境是否判定为便携部署（解压即用、目录可写）</summary>
-    static bool IsPortableDeployment =>
-        Svc.GetProperty("CurrentUpgradeMethod")!.GetValue(null)!.ToString() == "Portable";
-
     // ---------- T1 版本检测 ----------
 
     static async Task UpdateCheckFindsRelease()
@@ -204,11 +203,9 @@ static class Program
 
         Assert(url.Length > 0, "未定位到安装包下载地址");
         Assert(url.Contains(latestTag), $"下载地址应包含发布标签 {latestTag}（实际 {url}）");
-        // 资产形态随部署方式而定：便携部署定位到便携 ZIP，安装态定位到安装包。
-        // 这里按部署方式给出写死的期望值，不从实现里推导（否则等于自己验自己）。
-        var expectName = IsPortableDeployment ? "Portable-FD.zip" : "Setup-FD.exe";
-        AssertEqual(expectName, name, "资产名应与部署方式一致");
-        Assert(size > 0, "未取到安装包大小");
+        // 自动升级只用便携 ZIP：资产名与部署方式无关，安装态也是同一个便携包
+        AssertEqual("Portable-FD.zip", name, "自动升级应定位到便携包");
+        Assert(size > 0, "未取到便携包大小");
 
         // 校验和必须能对上：没有校验和等于放弃了完整性保护
         Assert(!string.IsNullOrWhiteSpace(sha), "未取到 SHA-256 校验和");
@@ -343,18 +340,17 @@ static class Program
         var fd = await InvokeStaticAsync("ResolveAsync", tag, version!, false, CancellationToken.None);
         Assert(fd is not null, "解析 FD 失败");
         var fdName = (string)GetProp(fd!, "AssetName")!;
-        // 便携部署定位便携包，安装态定位安装包；两种形态都必须在同一个 Release 里发布
-        var fdExpect = IsPortableDeployment ? "Portable-FD.zip" : "Setup-FD.exe";
-        var scExpect = IsPortableDeployment ? "Portable-SC.zip" : "Setup-SC.exe";
-        AssertEqual(fdExpect, fdName, "FD 资产名");
+        // 自动升级统一用便携包，与安装态/便携态无关
+        AssertEqual("Portable-FD.zip", fdName, "FD 便携包名");
 
         // 用解析结果切到 SC：只换资产信息，发布说明应保留
         var sc = await InvokeStaticAsync("ResolveVariantAsync", fd!, true, CancellationToken.None);
         Assert(sc is not null, "切换 SC 失败");
         var scName = (string)GetProp(sc!, "AssetName")!;
-        AssertEqual(scExpect, scName, "SC 资产名");
+        AssertEqual("Portable-SC.zip", scName, "SC 便携包名");
         var scUrl = (string)GetProp(sc!, "AssetUrl")!;
-        Assert(scUrl.Contains(scExpect, StringComparison.OrdinalIgnoreCase), $"SC 下载地址异常：{scUrl}");
+        Assert(scUrl.Contains("Portable-SC.zip", StringComparison.OrdinalIgnoreCase),
+            $"SC 下载地址异常：{scUrl}");
 
         var fdNotes = (string)GetProp(fd!, "Notes")!;
         var scNotes = (string)GetProp(sc!, "Notes")!;
@@ -381,55 +377,105 @@ static class Program
         if (exit != 0) Fail("update_helper_upgrade_chain", "升级助手端到端验证失败");
     }
 
-    // ---------- T11 部署方式与资产类型的对应 ----------
+    // ---------- T11 自动升级只用 ZIP ----------
 
-    static async Task UpdateAssetSelectionByDeployment()
+    static async Task UpdateAssetSelectionIsZipOnly()
     {
-        // 规则：便携部署 → 便携 ZIP（可自行解压覆盖，免 UAC）；安装态 → 安装包。
-        // 这条映射错了，便携用户就会去下载安装包，然后被 UAC 挡住。
-        var enumType = Svc.GetNestedType("UpgradeMethod")!;
-        var method = Svc.GetMethod("PreferredAssetName",
-            BindingFlags.NonPublic | BindingFlags.Static, null,
-            new[] { enumType, typeof(bool) }, null)!;
+        // 自动升级只使用 ZIP：候选列表里不能出现任何安装包。
+        // 否则某次发布缺 ZIP 时就会静默下载安装包并走 NSIS，违背需求。
+        var fdNames = ((System.Collections.IEnumerable)InvokeStatic("AssetCandidates", false)!)
+            .Cast<string>().ToList();
+        Console.WriteLine($"      [诊断] FD 候选资产：{string.Join(", ", fdNames)}");
+        AssertEqual(2, fdNames.Count, "候选资产数量");
+        AssertEqual("Portable-FD.zip", fdNames[0], "FD 首选资产");
+        Assert(fdNames.All(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)),
+            "候选资产必须全是 ZIP");
+        Assert(fdNames.All(n => n.StartsWith("Portable-", StringComparison.OrdinalIgnoreCase)),
+            "候选资产必须是便携包");
 
-        string Pick(string methodName, bool selfContained)
-            => (string)method.Invoke(null, new object[] { Enum.Parse(enumType, methodName), selfContained })!;
+        var scNames = ((System.Collections.IEnumerable)InvokeStatic("AssetCandidates", true)!)
+            .Cast<string>().ToList();
+        AssertEqual("Portable-SC.zip", scNames[0], "SC 首选资产");
+        Assert(scNames.All(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)),
+            "SC 候选资产必须全是 ZIP");
 
-        AssertEqual("Portable-FD.zip", Pick("Portable", false), "便携部署应选便携包");
-        AssertEqual("Portable-SC.zip", Pick("Portable", true), "便携部署（自带运行时）应选便携包");
-        AssertEqual("Setup-FD.exe", Pick("Installer", false), "安装态应选安装包");
-        AssertEqual("Setup-SC.exe", Pick("Installer", true), "安装态（自带运行时）应选安装包");
-
-        // 当前运行环境若判定为便携部署，实际解析结果也必须落在便携包上
+        // 安装态也必须解析到 ZIP：部署方式只决定覆盖时是否提权，不决定资产
         var current = Svc.GetProperty("CurrentUpgradeMethod")!.GetValue(null);
-        var currentName = current!.ToString()!;
-        Console.WriteLine($"      [诊断] 当前部署方式={currentName}");
+        Console.WriteLine($"      [诊断] 当前部署方式={current}");
 
         var tag = await GetLatestTagViaService();
         Assert(tag is not null, "取不到最新发布标签");
-        var sums = await InvokeStaticAsync("FetchSumsAsync", tag!, CancellationToken.None);
-        var map = sums as System.Collections.IDictionary;
+        var versionText = tag!.TrimStart('v');
+        Assert(Version.TryParse(versionText, out var version), $"无法解析版本号：{tag}");
+        var info = await InvokeStaticAsync("ResolveAsync", tag, version!, false, CancellationToken.None);
+        Assert(info is not null, "解析结果为空");
+        var name = (string)GetProp(info!, "AssetName")!;
+        Console.WriteLine($"      [诊断] 当前环境解析到的资产={name}");
+        Assert(name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+            $"自动升级应解析到便携包，实际是 {name}");
+    }
 
-        if (currentName == "Portable")
+    // ---------- T12 提权参数解析 ----------
+
+    static async Task UpdateHelperElevationArg()
+    {
+        // 安装态助手带 --elevated 启动；解析不出来就会以普通权限
+        // 去覆盖 Program Files，必然失败。
+        var staging = Path.Combine(Path.GetTempPath(), "elevarg-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(staging);
+        try
         {
-            // 便携包还没发布的版本（首次引入 ZIP 之前）跳过这项
-            var hasZip = map is not null &&
-                (map.Contains("Portable-FD.zip") || map.Contains("Portable-SC.zip"));
-            if (!hasZip)
-            {
-                Console.WriteLine("      [诊断] 该发布尚无便携包（首次引入前），跳过资产解析断言");
-                return;
-            }
-
-            var versionText = tag!.TrimStart('v');
-            Assert(Version.TryParse(versionText, out var version), $"无法解析版本号：{tag}");
-            var info = await InvokeStaticAsync("ResolveAsync", tag, version!, false, CancellationToken.None);
-            Assert(info is not null, "解析结果为空");
-            var name = (string)GetProp(info!, "AssetName")!;
-            Console.WriteLine($"      [诊断] 便携部署解析到的资产={name}");
-            Assert(name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
-                $"便携部署应解析到便携包，实际是 {name}");
+            var args = new[] { "--apply-update", staging, "C:\\target", "1234", "--elevated" };
+            var ok = UpdateHelper.TryGetArgs(args, out var gotStaging, out var target,
+                out var pid, out var noLaunch, out var elevated);
+            Assert(ok, "助手参数解析失败");
+            Assert(elevated, "提权标记未被识别");
+            AssertEqual(1234, pid, "主进程号");
+            Assert(!noLaunch, "不应误判为只覆盖不启动");
+            AssertEqual(staging, gotStaging, "暂存目录");
+            AssertEqual("C:\\target", target, "目标目录");
         }
+        finally
+        {
+            try { Directory.Delete(staging, true); } catch { }
+        }
+        await Task.CompletedTask;
+    }
+
+    // ---------- T13 安装态助手必须提权、便携态不得提权 ----------
+
+    static async Task UpdateHelperElevationStartInfo()
+    {
+        // 不用真的弹 UAC：检查助手的启动参数即可确定安装态会提权。
+        var root = Path.Combine(Path.GetTempPath(), "elevpsi-" + Guid.NewGuid().ToString("N")[..8]);
+        var staging = Path.Combine(root, "staging");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            File.WriteAllText(Path.Combine(staging, "通用模拟器.exe"), "placeholder");
+            var target = Path.Combine(root, "target");
+
+            var installed = (System.Diagnostics.ProcessStartInfo)InvokeStatic(
+                "BuildHelperStartInfo", staging, target, true)!;
+            AssertEqual("runas", installed.Verb, "安装态助手必须请求提权");
+            Assert(installed.UseShellExecute, "runas 必须走 ShellExecute");
+            Assert(installed.Arguments.Contains(UpdateHelper.ElevatedArg),
+                "提权标记必须传给助手，助手才知道要降权启动新版本");
+            Console.WriteLine($"      [诊断] 安装态助手：Verb={installed.Verb}，UseShellExecute={installed.UseShellExecute}");
+            Console.WriteLine($"      [诊断] 安装态助手参数：{installed.Arguments}");
+
+            var portable = (System.Diagnostics.ProcessStartInfo)InvokeStatic(
+                "BuildHelperStartInfo", staging, target, false)!;
+            Assert(string.IsNullOrEmpty(portable.Verb), "便携态助手不应提权");
+            Assert(!portable.UseShellExecute, "便携态无需 ShellExecute");
+            Assert(!portable.Arguments.Contains(UpdateHelper.ElevatedArg), "便携态不应传提权标记");
+            Console.WriteLine($"      [诊断] 便携态助手：Verb='{portable.Verb}'，UseShellExecute={portable.UseShellExecute}");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+        await Task.CompletedTask;
     }
 
     // ---------- T5 发布标签归一化 ----------

@@ -1362,7 +1362,7 @@ namespace 通用模拟器
             if (main is null) return;
             try
             {
-                AppLogger.Info($"打开升级对话框：{info.Version}（安装包 {info.AssetName}）", nameof(ShowUpdateWindow));
+                AppLogger.Info($"打开升级对话框：{info.Version}（便携包 {info.AssetName}）", nameof(ShowUpdateWindow));
                 var window = new UpdateWindow(this, info)
                 {
                     Owner = main,

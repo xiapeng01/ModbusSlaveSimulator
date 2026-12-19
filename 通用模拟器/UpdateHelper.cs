@@ -6,14 +6,15 @@ using System.Threading;
 namespace 通用模拟器
 {
     /// <summary>
-    /// 便携部署的升级助手。
+    /// 自动升级助手：解压便携包 → 等待主程序退出 → 覆盖程序目录 → 重新启动。
     ///
-    /// 便携模式下程序目录由用户掌控（解压即用），升级不需要管理员权限：
-    /// 下载便携包 → 解压到暂存目录 → 覆盖程序目录 → 重新启动。
+    /// 自动升级统一使用 ZIP，部署方式只决定覆盖时是否需要提权：
+    /// 便携部署目录由用户掌控，普通启动助手即可；安装态目录在 Program Files 下，
+    /// 助手以 runas 启动（弹一次 UAC）才能覆盖。
     ///
     /// 但运行中的 exe 与 dll 被系统占用，无法直接覆盖。因此让程序自身再启动一个
     /// 「助手实例」（带 --apply-update 参数），由它等待主进程退出后完成替换：
-    ///   通用模拟器.exe --apply-update &lt;暂存目录&gt; &lt;目标目录&gt; &lt;主进程号&gt;
+    ///   通用模拟器.exe --apply-update &lt;暂存目录&gt; &lt;目标目录&gt; &lt;主进程号&gt; [--elevated]
     ///
     /// 助手必须从「暂存目录」里的新版 exe 启动，而不是从程序目录启动：
     /// 从程序目录启动的助手会自己锁定程序目录里的 exe/dll（运行中的文件不能被覆盖），
@@ -34,6 +35,12 @@ namespace 通用模拟器
         public const string NoLaunchArg = "--no-launch";
 
         /// <summary>
+        /// 「已提权」标记：安装态下助手以 runas 启动，
+        /// 覆盖完成后需要降权启动新版本，避免应用以管理员身份运行。
+        /// </summary>
+        public const string ElevatedArg = "--elevated";
+
+        /// <summary>
         /// 判断当前进程是否以升级助手模式启动。
         /// </summary>
         public static bool IsHelperMode(string[] args)
@@ -48,15 +55,16 @@ namespace 通用模拟器
         }
 
         /// <summary>
-        /// 取助手模式需要的参数：暂存目录、目标目录、主进程号，以及是否只覆盖不启动。
+        /// 取助手模式需要的参数：暂存目录、目标目录、主进程号，以及运行选项。
         /// </summary>
         public static bool TryGetArgs(string[] args, out string stagingDir, out string targetDir,
-            out int mainPid, out bool noLaunch)
+            out int mainPid, out bool noLaunch, out bool elevated)
         {
             stagingDir = "";
             targetDir = "";
             mainPid = 0;
             noLaunch = false;
+            elevated = false;
             for (int i = 0; i < args.Length - 2; i++)
             {
                 if (!string.Equals(args[i], ArgName, StringComparison.OrdinalIgnoreCase)) continue;
@@ -64,11 +72,13 @@ namespace 通用模拟器
                 targetDir = args[i + 2];
                 // 第 4 个参数是主进程号：按 PID 精确等待，避免按进程名误判
                 if (i + 3 < args.Length && int.TryParse(args[i + 3], out var pid)) mainPid = pid;
-                // 可选的第 5 个参数：只覆盖不启动
+                // 第 5 个及以后是可选开关
                 for (int j = i + 4; j < args.Length; j++)
                 {
                     if (string.Equals(args[j], NoLaunchArg, StringComparison.OrdinalIgnoreCase))
                         noLaunch = true;
+                    if (string.Equals(args[j], ElevatedArg, StringComparison.OrdinalIgnoreCase))
+                        elevated = true;
                 }
                 return Directory.Exists(stagingDir);
             }
@@ -78,7 +88,8 @@ namespace 通用模拟器
         /// <summary>
         /// 以升级助手模式运行：等待主进程退出、覆盖文件、拉起新版本，然后退出。
         /// </summary>
-        public static int Run(string stagingDir, string targetDir, int mainPid, bool noLaunch = false)
+        public static int Run(string stagingDir, string targetDir, int mainPid,
+            bool noLaunch = false, bool elevated = false)
         {
             try
             {
@@ -97,14 +108,24 @@ namespace 通用模拟器
                 }
                 else if (File.Exists(exe))
                 {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = exe,
-                        UseShellExecute = true,
-                        WorkingDirectory = targetDir,
-                    };
+                    // 提权助手直接 Process.Start 会让新版本继承管理员令牌，
+                    // 借 explorer.exe 中转，按普通用户权限启动（等价于双击 exe）。
+                    var psi = elevated
+                        ? new ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = $"\"{exe}\"",
+                            UseShellExecute = true,
+                            WorkingDirectory = targetDir,
+                        }
+                        : new ProcessStartInfo
+                        {
+                            FileName = exe,
+                            UseShellExecute = true,
+                            WorkingDirectory = targetDir,
+                        };
                     using var p = Process.Start(psi);
-                    AppLogger.Info("升级助手：已启动新版本", nameof(UpdateHelper));
+                    AppLogger.Info($"升级助手：已启动新版本（降权={elevated}）", nameof(UpdateHelper));
                 }
                 else
                 {

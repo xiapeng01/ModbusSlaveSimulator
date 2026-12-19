@@ -23,11 +23,11 @@ namespace 通用模拟器
         public string Tag { get; init; } = "";
         /// <summary>解析出的版本号</summary>
         public Version Version { get; init; } = new(0, 0);
-        /// <summary>安装包下载地址；为空表示没定位到安装包（只能提示手动下载）</summary>
+        /// <summary>便携包下载地址；为空表示没定位到便携包（只能提示手动下载）</summary>
         public string AssetUrl { get; init; } = "";
-        /// <summary>安装包文件名</summary>
+        /// <summary>便携包文件名</summary>
         public string AssetName { get; init; } = "";
-        /// <summary>安装包大小（字节），未知为 0</summary>
+        /// <summary>便携包大小（字节），未知为 0</summary>
         public long AssetSize { get; init; }
         /// <summary>期望的 SHA-256（小写十六进制）；为空表示没有可用的校验和</summary>
         public string? Sha256 { get; init; }
@@ -35,7 +35,7 @@ namespace 通用模拟器
         public string ReleaseUrl { get; init; } = "";
         /// <summary>更新说明（纯文本，可能为空）</summary>
         public string Notes { get; init; } = "";
-        /// <summary>是否使用自带运行时的安装包</summary>
+        /// <summary>是否使用自带运行时的便携包</summary>
         public bool SelfContained { get; init; }
     }
 
@@ -66,7 +66,7 @@ namespace 通用模拟器
         public UpdatePermissionException(string message, Exception? inner = null) : base(message, inner) { }
     }
     /// <summary>
-    /// 自动升级服务：从 GitHub Releases 检测新版本、下载安装包、校验后调用静默安装完成升级。
+    /// 自动升级服务：从 GitHub Releases 检测新版本、下载便携包、校验后由升级助手覆盖程序目录完成升级。
     ///
     /// 版本检测刻意不走 GitHub API（未认证配额只有 60 次/小时且按出口 IP 计，
     /// 共享出口的办公网很容易被打满），而是请求 releases/latest 并读取 302 跳转里的标签，
@@ -78,10 +78,6 @@ namespace 通用模拟器
         const string Repo = "ModbusSlaveSimulator";
         const string UserAgent = "ModbusSlaveSimulator";
 
-        /// <summary>安装包名（CI 固定命名）</summary>
-        const string FdAsset = "Setup-FD.exe";
-        /// <summary>自带运行时的安装包名（CI 固定命名）</summary>
-        const string ScAsset = "Setup-SC.exe";
         /// <summary>便携包名：解压即用，不写注册表（CI 固定命名）</summary>
         const string FdZip = "Portable-FD.zip";
         /// <summary>自带运行时的便携包名（CI 固定命名）</summary>
@@ -107,7 +103,7 @@ namespace 通用模拟器
         })
         { Timeout = timeout };
 
-        /// <summary>当前程序版本（与程序集版本一致，即安装包版本）</summary>
+        /// <summary>当前程序版本（与程序集版本一致，即发布版本）</summary>
         public static Version CurrentVersion { get; } =
             typeof(UpdateService).Assembly.GetName().Version ?? new Version(0, 0);
 
@@ -164,8 +160,8 @@ namespace 通用模拟器
         /// 当前运行的这个实例是否就是「注册表记录的那份安装」。
         ///
         /// 只看「本机装过没有」是不够的：装过安装包的用户再下载便携包解压使用，
-        /// 那个便携副本并不是安装态，升级时不该走安装包（否则平白多一次 UAC，
-        /// 便携部署免提权的意义就没了）。因此要比对当前 exe 所在目录。
+        /// 那个便携副本并不是安装态，升级时不需要提权（便携部署本可以免 UAC）。
+        /// 因此要比对当前 exe 所在目录。
         /// </summary>
         static bool RunningFromInstallLocation()
         {
@@ -197,7 +193,7 @@ namespace 通用模拟器
 
         /// <summary>
         /// 程序所在目录（便携部署时，用户解压出来的那个目录）。
-        /// 目录不可写就只能走安装包升级；可写则可以解压覆盖、免掉 UAC。
+        /// 目录不可写就需要提权才能覆盖；可写则可以解压覆盖、免掉 UAC。
         /// </summary>
         public static string AppDirectory
         {
@@ -233,17 +229,16 @@ namespace 通用模拟器
         }
 
         /// <summary>
-        /// 当前的升级方式。
-        /// 便携部署（程序目录可写）用 ZIP 解压覆盖，不需要管理员权限；
-        /// 安装到 Program Files 时目录不可写，只能用安装包升级，会弹一次 UAC。
+        /// 升级时的操作方式。无论哪种方式，下载的资产都是便携 ZIP；
+        /// 区别只在于覆盖程序目录时需要不需要管理员权限。
         /// </summary>
         public enum UpgradeMethod
         {
-            /// <summary>无法自动升级（未通过安装包安装且目录不可写）</summary>
+            /// <summary>无法自动升级（程序目录不可写，且无法提权）</summary>
             None,
-            /// <summary>下载安装包并静默安装（需要管理员权限，会弹 UAC）</summary>
+            /// <summary>安装态：用 ZIP 解压覆盖，助手需提权（弹一次 UAC）</summary>
             Installer,
-            /// <summary>下载便携包并解压覆盖程序目录（不需要管理员权限）</summary>
+            /// <summary>便携态：用 ZIP 解压覆盖，目录可写，不需要管理员权限</summary>
             Portable,
         }
 
@@ -253,7 +248,7 @@ namespace 通用模拟器
             get
             {
                 // 安装态（从注册表记录的安装目录启动）：目录在 Program Files 下，
-                // 替换文件需要管理员权限，只能用安装包
+                // 覆盖文件需要管理员权限，助手会以 runas 启动（弹一次 UAC）
                 if (IsInstalled) return UpgradeMethod.Installer;
                 // 便携部署：目录可写就能自己替换自己，全程免 UAC
                 if (AppDirectoryWritable) return UpgradeMethod.Portable;
@@ -327,7 +322,7 @@ namespace 通用模拟器
                 var last = segments[^1].TrimEnd('/');
                 if (last.Length == 0) return null;
                 // 必须保留 v 前缀：下载地址、发布页地址、API 的 releases/tags/{tag} 都以它为准，
-                // 剥掉会拼出 404 的地址（踩过一次：探测安装包恒失败，只能提示手动下载）
+                // 剥掉会拼出 404 的地址（踩过一次：探测资产恒失败，只能提示手动下载）
                 var tag = NormalizeTag(last);
                 AppLogger.Info($"获取最新发布标签：{tag}", nameof(GetLatestTagAsync));
                 return tag;
@@ -362,51 +357,25 @@ namespace 通用模拟器
         }
 
         /// <summary>
-        /// 按当前升级方式与运行时类型，选出首选的资产名。
-        /// 便携部署用 ZIP（可自行解压覆盖，免 UAC），安装态用安装包。
+        /// 自动升级统一使用便携 ZIP：无论安装态还是便携态，都下载同一份便携包。
+        /// 部署方式只决定「覆盖程序目录时要不要提权」，不决定下载什么资产。
         /// </summary>
         static string PreferredAssetName(bool selfContained)
-            => PreferredAssetName(CurrentUpgradeMethod, selfContained);
+            => selfContained ? ScZip : FdZip;
 
         /// <summary>
-        /// 按指定的升级方式与运行时类型选资产名。
-        /// 单独拆出来是为了能直接断言「便携 → ZIP，安装 → 安装包」这条映射规则。
-        /// </summary>
-        internal static string PreferredAssetName(UpgradeMethod method, bool selfContained)
-        {
-            var primary = method == UpgradeMethod.Portable
-                ? (selfContained ? new[] { ScZip, FdZip } : new[] { FdZip, ScZip })
-                : (selfContained ? new[] { ScAsset, FdAsset } : new[] { FdAsset, ScAsset });
-            return primary[0];
-        }
-
-        /// <summary>
-        /// 候选资产顺序，覆盖「安装包 / 便携包」两种格式 × 「不含运行时 / 自带运行时」两种类型。
-        ///
-        /// 排序规则：先按当前升级方式定格式（便携优先 ZIP，安装优先安装包），
-        /// 格式内先用户选定的运行时类型，再退到另一种类型，最后才换格式。
-        /// 这样任何一次发布只要提供了其中一种资产，就一定能找到可用的那个。
+        /// 候选资产顺序：只包含便携 ZIP，绝不回退到安装包。
+        /// 先取用户选定的运行时类型，再退到另一种类型的 ZIP；
+        /// 两种 ZIP 都取不到就定位失败，引导用户打开发布页手动下载。
         /// </summary>
         internal static List<string> AssetCandidates(bool selfContained)
         {
-            var zipFirst = selfContained ? new[] { ScZip, FdZip } : new[] { FdZip, ScZip };
-            var setupFirst = selfContained ? new[] { ScAsset, FdAsset } : new[] { FdAsset, ScAsset };
-            var portableFirst = CurrentUpgradeMethod == UpgradeMethod.Portable;
-            var primary = portableFirst ? zipFirst : setupFirst;
-            var secondary = portableFirst ? setupFirst : zipFirst;
-            var result = new List<string>();
-            foreach (var c in primary.Concat(secondary))
-            {
-                if (!result.Contains(c, StringComparer.OrdinalIgnoreCase)) result.Add(c);
-            }
-            return result;
+            return new List<string>(selfContained
+                ? new[] { ScZip, FdZip }
+                : new[] { FdZip, ScZip });
         }
 
-        /// <summary>资产是否为便携包（ZIP）</summary>
-        static bool IsZipAsset(string assetName) =>
-            assetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-
-        /// <summary>定位安装包并收集校验和与发布说明</summary>
+        /// <summary>定位便携包并收集校验和与发布说明</summary>
         internal static async Task<UpdateInfo> ResolveAsync(string tag, Version version, bool selfContained, CancellationToken ct)
         {
             // 统一成带 v 前缀的形式：调用方可能传入不带 v 的标签，拼出的地址会 404
@@ -419,7 +388,7 @@ namespace 通用模拟器
             var apiQueried = false;
 
             // 校验和清单同时回答两个问题：资产是否存在、校验和是多少。
-            // 它与安装包同目录发布，取它不受 GitHub API 限流影响，
+            // 它与发布资产同目录发布，取它不受 GitHub API 限流影响，
             // 也不像 HEAD 探测那样会因为一次网络抖动就误判「资产不存在」。
             var sums = await FetchSumsAsync(tag, ct).ConfigureAwait(false);
 
@@ -457,7 +426,7 @@ namespace 通用模拟器
                 var asset = api is null ? null : PickAsset(api.Assets, selfContained);
                 if (asset is null)
                 {
-                    AppLogger.Warning($"未能定位安装包：{tag}", nameof(ResolveAsync));
+                    AppLogger.Warning($"未能定位便携包：{tag}", nameof(ResolveAsync));
                     url = "";
                     assetName = "";
                 }
@@ -507,7 +476,7 @@ namespace 通用模拟器
                 if (!resp.IsSuccessStatusCode)
                 {
                     // 记录状态码与地址：地址拼错（如少了 v 前缀）时只有这两条能定位问题
-                    AppLogger.Warning($"探测安装包失败：HTTP {(int)resp.StatusCode} {url}", nameof(ProbeAssetAsync));
+                    AppLogger.Warning($"探测便携包失败：HTTP {(int)resp.StatusCode} {url}", nameof(ProbeAssetAsync));
                     return (false, 0);
                 }
                 return (true, resp.Content.Headers.ContentLength ?? 0);
@@ -515,7 +484,7 @@ namespace 通用模拟器
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                AppLogger.Warning($"探测安装包失败：{ex.Message} {url}", nameof(ProbeAssetAsync));
+                AppLogger.Warning($"探测便携包失败：{ex.Message} {url}", nameof(ProbeAssetAsync));
                 return (false, 0);
             }
         }
@@ -635,29 +604,22 @@ namespace 通用模拟器
             }
         }
 
-        /// <summary>从资产列表里挑出对应种类的安装包</summary>
+        /// <summary>从资产列表里挑出对应类型的便携包（只认 ZIP，不认安装包）</summary>
         static AssetApi? PickAsset(List<AssetApi> assets, bool selfContained)
         {
-            // 按候选顺序找：先当前升级方式对应的资产，再依次回退
+            // 自动升级只使用 ZIP：候选列表里没有安装包，取不到就是取不到
             foreach (var name in AssetCandidates(selfContained))
             {
                 var hit = assets.FirstOrDefault(a =>
                     a.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (hit is not null) return hit;
             }
-
-            // 兼容旧命名：xxx-Setup-SelfContained.exe 与 xxx-Setup.exe
-            if (selfContained)
-                return assets.FirstOrDefault(a =>
-                    a.Name.EndsWith("-Setup-SelfContained.exe", StringComparison.OrdinalIgnoreCase));
-            return assets.FirstOrDefault(a =>
-                a.Name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase) &&
-                !a.Name.EndsWith("-Setup-SelfContained.exe", StringComparison.OrdinalIgnoreCase));
+            return null;
         }
 
         /// <summary>
         /// 取 SHA256SUMS.txt 的全部条目（文件名 → 校验和）。
-        /// 该文件与安装包同目录发布，用它做「资产是否存在」的判据比 HEAD 探测更可靠：
+        /// 该文件与发布资产同目录发布，用它做「资产是否存在」的判据比 HEAD 探测更可靠：
         /// HEAD 只是一次探测请求，网络抖动就会误判为不存在；而 sums 文件里列出了资产，
         /// 就说明资产确实发布过。返回 null 表示取不到（文件不存在或网络失败）。
         /// </summary>
@@ -706,8 +668,8 @@ namespace 通用模拟器
         }
 
         /// <summary>
-        /// 切换安装包类型时使用：只换安装包名、地址与校验和，
-        /// 不重新查发布说明（说明与安装包类型无关）。
+        /// 切换便携包类型时使用：只换包名、地址与校验和，
+        /// 不重新查发布说明（说明与包类型无关）。
         /// </summary>
         internal static async Task<UpdateInfo> ResolveVariantAsync(
             UpdateInfo source, bool selfContained, CancellationToken ct)
@@ -746,11 +708,11 @@ namespace 通用模拟器
             };
         }
 
-        /// <summary>下载安装包到临时目录，返回本地路径</summary>
+        /// <summary>下载便携包到临时目录，返回本地路径</summary>
         public static async Task<string> DownloadAsync(
             UpdateInfo info, IProgress<double>? progress, CancellationToken ct)
         {
-            if (info.AssetUrl.Length == 0) throw new InvalidOperationException("未定位到安装包地址");
+            if (info.AssetUrl.Length == 0) throw new InvalidOperationException("未定位到便携包地址");
             var dir = Path.Combine(Path.GetTempPath(), "Modbus从站模拟器", "update", info.Version.ToString());
             Directory.CreateDirectory(dir);
             var fileName = info.AssetName.Length > 0 ? info.AssetName : "Setup.exe";
@@ -794,7 +756,7 @@ namespace 通用模拟器
 
         /// <summary>
         /// 去掉下载文件的“来自互联网”标记。
-        /// 不去掉的话，运行安装包时 Windows 会弹出 SmartScreen 警告甚至直接拦截。
+        /// 不去掉的话，运行助手时 Windows 会弹出 SmartScreen 警告甚至直接拦截。
         /// </summary>
         public static void UnblockFile(string path)
         {
@@ -858,9 +820,39 @@ namespace 通用模拟器
 
         /// <summary>
         /// 启动升级助手：它会等待本进程退出后覆盖程序目录，并拉起新版本。
-        /// 便携部署下替换自己目录里的文件不需要管理员权限，因此不弹 UAC。
+        /// 便携部署目录可写，助手普通启动即可；安装态目录在 Program Files 下，
+        /// 需要以 runas 启动助手（弹一次 UAC）才能覆盖。
+        /// 用户拒绝或被策略拦截时抛出 <see cref="UpdatePermissionException"/>，
+        /// 由界面给出中文可操作提示，而不是抛原始 Win32 错误。
         /// </summary>
         public static void LaunchUpdateHelper(string stagingDir, string targetDir)
+        {
+            var elevated = CurrentUpgradeMethod == UpgradeMethod.Installer;
+            var psi = BuildHelperStartInfo(stagingDir, targetDir, elevated);
+            try
+            {
+                using var process = Process.Start(psi);
+                AppLogger.Info($"已启动升级助手：{psi.FileName}（{stagingDir} -> {targetDir}，提权={elevated}）",
+                    nameof(LaunchUpdateHelper));
+            }
+            catch (Win32Exception ex)
+            {
+                // 1223 = 用户取消了 UAC；5 = 权限不足或被安全策略拦截
+                AppLogger.Error($"启动升级助手失败：{ex.Message}", nameof(LaunchUpdateHelper));
+                throw new UpdatePermissionException(
+                    ex.NativeErrorCode == 1223
+                        ? "已取消管理员授权，升级未执行。程序目录位于 Program Files，覆盖文件需要管理员权限。"
+                        : "无法启动升级助手（需要管理员权限）。若被安全软件拦截，请允许其运行后再试。",
+                    ex);
+            }
+        }
+
+        /// <summary>
+        /// 构造升级助手的启动参数。单独拆出来便于断言「安装态必须 runas、便携态不提权」，
+        /// 这类断言不需要真的弹 UAC。
+        /// </summary>
+        internal static ProcessStartInfo BuildHelperStartInfo(
+            string stagingDir, string targetDir, bool elevated)
         {
             // 助手必须用「暂存目录里的新版 exe」启动，不能用当前程序：
             // 运行中的 exe/dll 会被系统锁定（无法覆盖、无法删除），
@@ -874,50 +866,21 @@ namespace 通用模拟器
             // 把主进程号一并传过去：助手按 PID 精确等待本进程退出，
             // 比按进程名判断可靠（不会把别的实例算进来）
             var self = Environment.ProcessId;
+            var arguments = $"{UpdateHelper.ArgName} \"{stagingDir}\" \"{targetDir}\" {self}";
+            if (elevated) arguments += " " + UpdateHelper.ElevatedArg;
+
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = $"{UpdateHelper.ArgName} \"{stagingDir}\" \"{targetDir}\" {self}",
-                UseShellExecute = false,
+                Arguments = arguments,
+                // runas 必须走 ShellExecute；普通启动则绕开 shell，避免多出一个空窗口
+                UseShellExecute = elevated,
                 WorkingDirectory = stagingDir,
-                // 助手不能继承主程序的窗口，否则会多出一个空窗口
                 CreateNoWindow = true,
             };
-            using var process = Process.Start(psi);
-            AppLogger.Info($"已启动升级助手：{exe}（{stagingDir} -> {targetDir}）", nameof(LaunchUpdateHelper));
+            if (elevated) psi.Verb = "runas";
+            return psi;
         }
 
-        /// <summary>
-        /// 静默启动安装包完成升级。
-        /// 安装目录在 Program Files 下，替换文件需要管理员权限，因此会弹一次 UAC 确认。
-        /// 用户拒绝或被系统策略拦截时抛出 <see cref="UpdatePermissionException"/>，
-        /// 由界面给出可理解的提示，而不是抛出原始的 Win32 错误。
-        /// </summary>
-        public static void LaunchInstaller(string installerPath)
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = installerPath,
-                Arguments = "/S",
-                UseShellExecute = true,
-                Verb = "runas",
-                WorkingDirectory = Path.GetDirectoryName(installerPath) ?? "",
-            };
-            try
-            {
-                using var process = Process.Start(psi);
-                AppLogger.Info($"已启动静默安装：{installerPath}", nameof(LaunchInstaller));
-            }
-            catch (Win32Exception ex)
-            {
-                // 1223 = 用户取消了 UAC；5 = 权限不足或被安全策略拦截
-                AppLogger.Error($"启动安装程序失败：{ex.Message}", nameof(LaunchInstaller));
-                throw new UpdatePermissionException(
-                    ex.NativeErrorCode == 1223
-                        ? "已取消管理员授权，升级未执行。程序目录位于 Program Files，替换文件需要管理员权限。"
-                        : "无法启动安装程序（需要管理员权限）。若被安全软件拦截，请允许其运行后再试。",
-                    ex);
-            }
-        }
     }
 }

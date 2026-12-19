@@ -24,7 +24,7 @@ namespace 通用模拟器
         public DateTime LastCheckTime { get; set; }
 
         /// <summary>
-        /// 期望的安装包类型：null = 按本机安装情况自动判断；
+        /// 期望的便携包类型：null = 按当前运行的版本自动判断；
         /// true = 自带运行时；false = 不含运行时。
         /// </summary>
         public bool? PreferSelfContained { get; set; }

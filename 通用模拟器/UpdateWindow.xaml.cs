@@ -7,7 +7,7 @@ using System.Windows.Controls;
 namespace 通用模拟器
 {
     /// <summary>
-    /// 新版本提示与升级对话框：展示版本差异与更新说明，下载安装包后调用静默安装完成升级。
+    /// 新版本提示与升级对话框：展示版本差异与更新说明，下载便携包后由升级助手覆盖完成升级。
     /// </summary>
     public partial class UpdateWindow : Window
     {
@@ -27,21 +27,15 @@ namespace 通用模拟器
 
             cmbKind.ItemsSource = new[]
             {
-                new ChoiceOption { Text = "不含运行时（需已安装 .NET 10 桌面运行时，约 1 MB）", Value = false },
-                new ChoiceOption { Text = "自带运行时（无需安装 .NET，约 45 MB）", Value = true },
+                new ChoiceOption { Text = "不含运行时（需已安装 .NET 10 桌面运行时，约 2 MB）", Value = false },
+                new ChoiceOption { Text = "自带运行时（无需安装 .NET，约 64 MB）", Value = true },
             };
             cmbKind.SelectedValue = info.SelfContained;
 
-            // 既不是安装态，程序目录也不可写：无法自动替换程序文件
+            // 自动升级统一使用便携包；部署方式只决定覆盖时是否需要提权
+            txtAssetTitle.Text = "便携包";
             var method = UpdateService.CurrentUpgradeMethod;
-            if (method == UpdateService.UpgradeMethod.Portable)
-            {
-                // 便携部署：解压覆盖自己的程序目录即可完成升级，不需要管理员权限
-                txtAssetTitle.Text = "便携包";
-                txtWarn.Text = "便携部署：将下载便携包并覆盖当前程序目录，无需管理员权限。";
-                txtWarn.Visibility = Visibility.Visible;
-            }
-            else if (method == UpdateService.UpgradeMethod.None)
+            if (method == UpdateService.UpgradeMethod.None)
             {
                 txtWarn.Text = "当前程序目录不可写，无法自动替换程序文件。" +
                                "将为你打开发布页面，请手动下载。";
@@ -50,9 +44,19 @@ namespace 通用模拟器
             }
             else if (info.AssetUrl.Length == 0)
             {
-                txtWarn.Text = "未能自动定位到安装包（发布资产命名可能不一致），请手动下载。";
+                txtWarn.Text = "未能自动定位到便携包（发布资产命名可能不一致），请手动下载。";
                 txtWarn.Visibility = Visibility.Visible;
                 btnUpgrade.Content = "打开发布页面";
+            }
+            else if (method == UpdateService.UpgradeMethod.Installer)
+            {
+                txtWarn.Text = "将下载便携包并覆盖安装目录；覆盖系统目录下的文件需要管理员权限，届时请确认系统弹窗。";
+                txtWarn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                txtWarn.Text = "便携部署：将下载便携包并覆盖当前程序目录，无需管理员权限。";
+                txtWarn.Visibility = Visibility.Visible;
             }
 
             RefreshNotes();
@@ -97,9 +101,8 @@ namespace 通用模拟器
         void RefreshMeta()
         {
             var parts = new System.Collections.Generic.List<string>();
-            var isZip = info.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
             if (info.AssetSize > 0)
-                parts.Add($"{(isZip ? "便携包" : "安装包")} {info.AssetSize / 1024.0 / 1024.0:0.0} MB");
+                parts.Add($"便携包 {info.AssetSize / 1024.0 / 1024.0:0.0} MB");
             if (info.AssetName.Length > 0)
                 parts.Add(info.AssetName);
             parts.Add(info.Sha256 is null ? "无可用校验和" : "已提供 SHA-256 校验");
@@ -171,8 +174,7 @@ namespace 通用模拟器
             barProgress.IsIndeterminate = false;
             barProgress.Value = 0;
             txtStatus.Text = "";
-            var isZip = info.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-            txtProgress.Text = isZip ? "正在下载便携包…" : "正在下载安装包…";
+            txtProgress.Text = "正在下载便携包…";
 
             cts = new CancellationTokenSource();
             try
@@ -180,12 +182,12 @@ namespace 通用模拟器
                 var progress = new Progress<double>(p =>
                 {
                     barProgress.Value = p;
-                    txtProgress.Text = $"{(isZip ? "正在下载便携包…" : "正在下载安装包…")} {p * 100:0}%";
+                    txtProgress.Text = $"正在下载便携包… {p * 100:0}%";
                 });
                 var path = await UpdateService.DownloadAsync(info, progress, cts.Token);
 
                 txtProgress.Text = "正在校验…";
-                // 去掉“来自互联网”标记，否则运行安装包会弹 SmartScreen 拦截
+                // 去掉“来自互联网”标记，否则运行助手会弹 SmartScreen 拦截
                 UpdateService.UnblockFile(path);
 
                 if (!string.IsNullOrWhiteSpace(info.Sha256))
@@ -204,30 +206,21 @@ namespace 通用模拟器
                     txtStatus.Text = "未取得校验和，已跳过完整性校验。";
                 }
 
-                if (method == UpdateService.UpgradeMethod.Portable)
-                {
-                    // 便携部署：解压到暂存目录，再由升级助手覆盖程序目录（无需管理员权限）
-                    txtProgress.Text = "正在解压…";
-                    var staging = Path.Combine(Path.GetTempPath(), "Modbus从站模拟器", "update",
-                        info.Version.ToString(), "staging");
-                    if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-                    UpdateService.ExtractZip(path, staging);
+                // 自动升级统一走便携包：解压到暂存目录，再由升级助手覆盖程序目录。
+                // 便携态免 UAC；安装态助手以 runas 启动，会弹一次 UAC。
+                txtProgress.Text = "正在解压…";
+                var staging = Path.Combine(Path.GetTempPath(), "Modbus从站模拟器", "update",
+                    info.Version.ToString(), "staging");
+                if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+                UpdateService.ExtractZip(path, staging);
 
-                    txtProgress.Text = "正在准备重启，请在系统弹窗中允许…";
-                    // 助手会等待本进程退出后再覆盖文件并拉起新版本
-                    UpdateService.LaunchUpdateHelper(staging, UpdateService.AppDirectory);
-                    Close();
-                    await vm.PrepareForUpgradeAndExitAsync();
-                }
-                else
-                {
-                    // 安装态：静默安装，需要管理员权限，会弹一次 UAC
-                    txtProgress.Text = "正在启动安装程序，请在系统弹窗中允许…";
-                    // 安装程序会等待本进程退出后替换文件并自动启动新版本
-                    UpdateService.LaunchInstaller(path);
-                    Close();
-                    await vm.PrepareForUpgradeAndExitAsync();
-                }
+                txtProgress.Text = method == UpdateService.UpgradeMethod.Installer
+                    ? "正在准备重启，请在系统弹窗中允许管理员权限…"
+                    : "正在准备重启…";
+                // 助手会等待本进程退出后再覆盖文件并拉起新版本
+                UpdateService.LaunchUpdateHelper(staging, UpdateService.AppDirectory);
+                Close();
+                await vm.PrepareForUpgradeAndExitAsync();
             }
             catch (OperationCanceledException)
             {
