@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 
 namespace 通用模拟器
@@ -10,11 +14,76 @@ namespace 通用模拟器
     /// </summary>
     static class ModelCloner
     {
-        /// <summary>给副本名称加后缀（重复复制不叠加）</summary>
-        public static string WithCopySuffix(string name)
+        // 匹配末尾的 "(数字)"：剥离已有序号后再递增，避免 "未命名(1)(2)" 叠加。
+        // 用 long 承接序号：用户要求数字递增且不限长度，int 溢出后会出现负数后缀。
+        static readonly Regex NumberSuffix = new(@"^(.*?)\((\d+)\)$", RegexOptions.Compiled);
+
+        /// <summary>
+        /// 生成不与 existing 重名的名称：未占用则原样返回；占用则追加 (数字)，
+        /// 数字取同基名下已用序号的最大值 + 1，递增且不限位数（如 (9) → (10) → (100)）。
+        /// 已有 (数字) 后缀先剥离，故对 "未命名(1)" 再生成得到 "未命名(2)" 而非 "未命名(1)(2)"。
+        /// 名称比较不区分大小写。
+        /// </summary>
+        public static string NextName(string desired, IEnumerable<string> existing)
         {
-            const string suffix = " 副本";
-            return name.EndsWith(suffix, StringComparison.Ordinal) ? name : name + suffix;
+            var taken = new HashSet<string>(existing.Where(s => !string.IsNullOrWhiteSpace(s)),
+                StringComparer.OrdinalIgnoreCase);
+            var name = desired ?? "";
+            if (!taken.Contains(name)) return name;
+
+            // 剥离末尾序号，得到基名；无序号时基名就是原名
+            var match = NumberSuffix.Match(name);
+            var baseName = match.Success ? match.Groups[1].Value : name;
+            // 扫描同基名下已用的最大序号；只看严格 "基名(数字)" 形式，避免误认其它名称
+            long max = 0;
+            foreach (var other in taken)
+            {
+                var m = NumberSuffix.Match(other);
+                if (!m.Success) continue;
+                if (!string.Equals(m.Groups[1].Value, baseName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (long.TryParse(m.Groups[2].Value, out var n) && n > max) max = n;
+            }
+            // 从最大序号 +1 起找空位；冲突时继续递增，直到不重名
+            for (long n = max + 1; ; n++)
+            {
+                var candidate = $"{baseName}({n})";
+                if (!taken.Contains(candidate)) return candidate;
+            }
+        }
+
+        /// <summary>
+        /// 检查配置里是否已存在重名（网络名、同一网络内站名、同一站点内规则名），
+        /// 返回可读描述（每项一行）；无重名返回空串。
+        /// 只做检测不改名——已有重名由用户手动处理，避免自动改名破坏引用或用户预期。
+        /// </summary>
+        public static string FindDuplicateNames(IEnumerable<NetworkConfigModel> networks)
+        {
+            var result = new List<string>();
+            var all = networks.Where(n => n is not null).ToList();
+
+            var dupNetworks = all.GroupBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToArray();
+            if (dupNetworks.Length > 0)
+                result.Add($"网络名：{string.Join("、", dupNetworks)}");
+
+            foreach (var network in all)
+            {
+                var stations = network.StationList.Where(s => s is not null).ToList();
+                var dupStations = stations.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                    .Where(g => g.Count() > 1).Select(g => g.Key).ToArray();
+                if (dupStations.Length > 0)
+                    result.Add($"网络「{network.Name}」的站点名：{string.Join("、", dupStations)}");
+
+                foreach (var station in stations)
+                {
+                    var rulers = station.RulerList.Where(r => r is not null).ToList();
+                    var dupRulers = rulers.GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                        .Where(g => g.Count() > 1).Select(g => g.Key).ToArray();
+                    if (dupRulers.Length > 0)
+                        result.Add($"站点「{station.Name}」的规则名：{string.Join("、", dupRulers)}");
+                }
+            }
+            return string.Join(Environment.NewLine, result);
         }
 
         public static T Clone<T>(T source)

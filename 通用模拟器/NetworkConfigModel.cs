@@ -216,6 +216,8 @@ namespace 通用模拟器
         void AddStation()
         {
             StationInformationModel station = new StationInformationModel();
+            // 同名时自动追加 (数字)，避免多个「未命名」难以区分
+            station.Name = ModelCloner.NextName(station.Name, StationList.Select(s => s.Name));
             // 取当前未被占用的最小站号，避免删除后再新增产生重复站号
             int no = 1;
             while (no < 247 && StationList.Any(s => s.StationNo == no)) no++;
@@ -260,7 +262,7 @@ namespace 通用模拟器
                     break;
                 }
                 var copy = ModelCloner.Clone(station);
-                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                copy.Name = ModelCloner.NextName(copy.Name, StationList.Select(s => s.Name));
                 copy.StationNo = no;
                 index = Math.Clamp(index + 1, 0, StationList.Count);
                 StationList.Insert(index, copy);
@@ -322,7 +324,7 @@ namespace 通用模拟器
                     break;
                 }
                 copy.StationNo = no;
-                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                copy.Name = ModelCloner.NextName(copy.Name, StationList.Select(s => s.Name));
                 index = Math.Clamp(index + 1, 0, StationList.Count);
                 StationList.Insert(index, copy);
                 var originalId = originalIds[pasted];
@@ -833,7 +835,8 @@ namespace 通用模拟器
         void AddRuler()
         {
             RulerModel ruler = new RulerModel { CanEdit = CanEdit };
-            ruler.Name = $"生成随机数{RulerList.Count + 1}";
+            // 同名时自动追加 (数字)；用 NextName 而非 Count+1，避免删除后新增产生重名
+            ruler.Name = ModelCloner.NextName($"生成随机数{RulerList.Count + 1}", RulerList.Select(r => r.Name));
             RulerList.Add(ruler);
             SelectedRuler = ruler;  // 新增后自动选中，右侧直接可编辑
         }
@@ -845,11 +848,11 @@ namespace 通用模拟器
             RulerModel ruler = new RulerModel
             {
                 CanEdit = CanEdit,
-                Name = $"伺服流量泵{RulerList.Count + 1}",
                 RulerType = EnumRulerType.ServoFlowPump,
                 DataType = EnumDataType.Float,
                 InputDataType = EnumDataType.UInt16
             };
+            ruler.Name = ModelCloner.NextName($"伺服流量泵{RulerList.Count + 1}", RulerList.Select(r => r.Name));
             RulerList.Add(ruler);
             SelectedRuler = ruler;
         }
@@ -889,7 +892,7 @@ namespace 通用模拟器
             {
                 var copy = ModelCloner.Clone(ruler);
                 copy.CanEdit = CanEdit;
-                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                copy.Name = ModelCloner.NextName(copy.Name, RulerList.Select(r => r.Name));
                 index = Math.Clamp(index + 1, 0, RulerList.Count);
                 RulerList.Insert(index, copy);
                 last = copy;
@@ -925,7 +928,7 @@ namespace 通用模拟器
             foreach (var copy in copies)
             {
                 copy.CanEdit = CanEdit;
-                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                copy.Name = ModelCloner.NextName(copy.Name, RulerList.Select(r => r.Name));
                 index = Math.Clamp(index + 1, 0, RulerList.Count);
                 RulerList.Insert(index, copy);
             }

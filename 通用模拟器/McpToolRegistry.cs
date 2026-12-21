@@ -296,6 +296,8 @@ namespace 通用模拟器
                 {
                     var n = new NetworkConfigModel();
                     if (Has(a, "name")) n.Name = GetString(a, "name", n.Name);
+                    // 与界面新增一致：同名时追加 (数字)，返回的名称即实际落库名称
+                    n.Name = ModelCloner.NextName(n.Name, vm.NetworkList.Select(x => x.Name));
                     n.ProtocolType = GetEnum(a, "protocol", n.ProtocolType);
                     n.Port = GetPort(a, "port", n.Port);
                     if (Has(a, "ip")) n.IP = GetString(a, "ip", n.IP);
@@ -375,6 +377,7 @@ namespace 通用模拟器
                     if (no < 1 || no > 247 || n.StationList.Any(y => y.StationNo == no)) throw new ArgumentException("站号无效或已被占用");
                     s.StationNo = no;
                     if (Has(a, "name")) s.Name = GetString(a, "name", s.Name);
+                    s.Name = ModelCloner.NextName(s.Name, n.StationList.Select(x => x.Name));
                     s.Interval = GetInterval(a, "interval", s.Interval, 1);
                     n.StationList.Add(s);
                     n.SelectedStation = s;
@@ -434,6 +437,7 @@ namespace 通用模拟器
                     var s = FindStationById(vm, GetString(a, "stationId", ""), out _) ?? throw new KeyNotFoundException("未找到站点");
                     var r = new RulerModel { CanEdit = s.CanEdit, Name = $"规则{s.RulerList.Count + 1}" };
                     if (Has(a, "name")) r.Name = GetString(a, "name", r.Name);
+                    r.Name = ModelCloner.NextName(r.Name, s.RulerList.Select(x => x.Name));
                     r.RulerType = GetEnum(a, "ruleType", r.RulerType);
                     r.DataType = GetEnum(a, "dataType", r.DataType);
                     r.StartAddress = GetAddress(a, "address", r.StartAddress);
@@ -551,6 +555,10 @@ namespace 通用模拟器
                     var list = file.NetworkList ?? throw new ArgumentException("配置中没有 NetworkList");
                     // 与 UI 导入走同一套补齐/去重逻辑（含规则 Id），避免空/重复 GUID 破坏按 GUID 定位
                     vm.EnsureImportedIds(list);
+                    // 已有重名只提示、不自动改名：保持原样由用户手动处理，避免破坏引用关系
+                    var duplicates = ModelCloner.FindDuplicateNames(list);
+                    if (duplicates.Length > 0)
+                        AppLogger.Warning($"import_config 导入的配置存在同名项目，请手动修改：{Environment.NewLine}{duplicates}");
                     var old = vm.NetworkList.ToArray();
                     vm.NetworkList.Clear();
                     foreach (var n in list) vm.NetworkList.Add(n);
@@ -558,7 +566,11 @@ namespace 通用模拟器
                     if (!string.IsNullOrWhiteSpace(file.Name)) vm.ConfigName = file.Name;
                     vm.SelectedNetwork = vm.NetworkList.FirstOrDefault();
                     foreach (var n in old) n.Dispose();
-                    return Json(new { networks = vm.NetworkList.Count });
+                    return Json(new
+                    {
+                        networks = vm.NetworkList.Count,
+                        warnings = duplicates.Length > 0 ? $"配置中存在同名项目，请手动修改：{Environment.NewLine}{duplicates}" : ""
+                    });
                 }
             },
             new()

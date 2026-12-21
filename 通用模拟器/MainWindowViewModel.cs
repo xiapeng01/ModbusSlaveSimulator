@@ -125,6 +125,8 @@ namespace 通用模拟器
         void AddNetwork()
         {
             NetworkConfigModel model = new NetworkConfigModel();
+            // 同名时自动追加 (数字)，避免多个「未命名」难以区分、也避免启动时的资源冲突提示里全是同一个名字
+            model.Name = ModelCloner.NextName(model.Name, NetworkList.Select(n => n.Name));
             NetworkList.Add(model);
             SelectedNetwork = model;  // 新增后自动选中，右侧直接可编辑
         }
@@ -154,6 +156,13 @@ namespace 通用模拟器
 
                 // 先对新配置补齐 ID 并完成校验：任何异常都发生在替换前，不影响当前正在使用的配置
                 EnsureIds(list);
+
+                // 配置里已有的重名只提示、不自动改名：自动改名会破坏规则按 GUID 的引用关系与用户预期，
+                // 由用户手动修改更安全。检测在任何异常发生之后、替换之前，保持现状。
+                var duplicates = ModelCloner.FindDuplicateNames(list);
+                if (duplicates.Length > 0)
+                    MessageBox.Show($"配置中存在同名项目，已按原样导入，请手动修改：{Environment.NewLine}{duplicates}",
+                        "配置提示", MessageBoxButton.OK, MessageBoxImage.Warning);
 
                 // 校验通过后再整体替换；旧对象最后释放，避免中途失败留下半套配置
                 var oldItems = NetworkList.ToArray();
@@ -241,7 +250,8 @@ namespace 通用模拟器
             foreach (var model in models)
             {
                 var copy = ModelCloner.Clone(model);
-                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                // 副本逐个插入，NextName 能看到已插入的副本，序号自然递增
+                copy.Name = ModelCloner.NextName(copy.Name, NetworkList.Select(n => n.Name));
                 index = Math.Clamp(index + 1, 0, NetworkList.Count);
                 NetworkList.Insert(index, copy);
                 last = copy;
@@ -272,7 +282,7 @@ namespace 通用模拟器
             if (index < 0) index = NetworkList.Count - 1;
             foreach (var copy in copies)
             {
-                copy.Name = ModelCloner.WithCopySuffix(copy.Name);
+                copy.Name = ModelCloner.NextName(copy.Name, NetworkList.Select(n => n.Name));
                 index = Math.Clamp(index + 1, 0, NetworkList.Count);
                 NetworkList.Insert(index, copy);
             }
@@ -839,6 +849,11 @@ namespace 通用模拟器
                         item.RemoveNullItems();
                         NetworkList.Add(item);
                     }
+                    // 已有重名只记日志、不自动改名：避免每次启动都弹窗打扰；导入时已弹窗提示过。
+                    // 用户可在界面上按 Guid 精确定位并手动改名。
+                    var duplicates = ModelCloner.FindDuplicateNames(NetworkList);
+                    if (duplicates.Length > 0)
+                        AppLogger.Warning($"配置中存在同名项目（请手动修改）：{Environment.NewLine}{duplicates}", nameof(LoadSetting));
                     // 记录当前指纹：避免启动后立刻重复写盘
                     lastSavedFingerprint = new ParameterFile { Name = ConfigName, NetworkList = NetworkList }.ToJson();
                 }
